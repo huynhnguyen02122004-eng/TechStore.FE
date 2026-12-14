@@ -1,15 +1,66 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { BadgeCheck, ChevronDown, ClipboardList, MapPin, Menu, Repeat2, Search, ShoppingBag, Store, Truck, UserRound } from 'lucide-react';
-import { cartUpdatedEvent, getCartItemCount, getCurrentAccessToken } from '../../services/cartService';
-import { authSessionUpdatedEvent, clearLegacyBrowserCarts, getSavedUserProfile, getSignedInUserName } from '../../services/authService';
+import {
+  BadgeCheck,
+  ChevronDown,
+  ClipboardList,
+  MapPin,
+  Repeat2,
+  Search,
+  ShoppingBag,
+  Store,
+  Truck,
+  UserRound,
+} from 'lucide-react';
+import {
+  getCurrentAccessToken,
+  authSessionUpdatedEvent,
+  clearLegacyBrowserData,
+  getSavedUserProfile,
+  getSignedInUserName,
+} from '../auth/authSession';
+import { cartUpdatedEvent, getCartItemCount } from '../../features/storefront/cart';
+import { CategoryTreeDropdown, categoryPath, useCategoryTree } from '../../features/storefront/catalog';
+
+const quickCategories = [
+  { label: 'Laptop', slug: 'laptop' },
+  { label: 'Điện thoại', slug: 'dien-thoai' },
+  { label: 'Máy tính bảng', slug: 'may-tinh-bang' },
+];
+
+const categoryNameKey = (name: string) => name.normalize('NFD')
+  .replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd')
+  .trim().toLowerCase().replace(/\s+/g, '-');
+
+function CategoryQuickLinks() {
+  const location = useLocation();
+  const { categories, isLoading } = useCategoryTree();
+  const params = new URLSearchParams(location.search);
+
+  return <>{quickCategories.map(({ label, slug }) => {
+    const category = categories.find((item) => item.parentId === null
+      && (item.slug === slug || categoryNameKey(item.name) === slug));
+    return category ? <Link
+      key={slug}
+      to={categoryPath(category, params)}
+      aria-current={params.get('categoryId') === category.id ? 'page' : undefined}
+      className="hidden hover:text-[#1556bd] md:block"
+    >{label}</Link> : <span
+      key={slug}
+      aria-disabled="true"
+      title={isLoading ? 'Đang tải danh mục' : 'Danh mục hiện chưa khả dụng'}
+      className="hidden cursor-default text-slate-400 md:block"
+    >{label}</span>;
+  })}</>;
+}
 
 export function StorefrontNavigation() {
   const location = useLocation();
   const navigate = useNavigate();
-  const [headerSearch, setHeaderSearch] = useState(
-    () => new URLSearchParams(location.search).get('searchTerm') ?? '',
-  );
+  const [searchDraft, setSearchDraft] = useState<{ locationKey: string; value: string } | null>(null);
+  const headerSearch = searchDraft?.locationKey === location.key
+    ? searchDraft.value
+    : new URLSearchParams(location.search).get('searchTerm') ?? '';
   const [cartCount, setCartCount] = useState(0);
   const [token, setToken] = useState(getCurrentAccessToken);
   const isAuthPage = location.pathname === '/login' || location.pathname === '/register';
@@ -18,16 +69,16 @@ export function StorefrontNavigation() {
   const roles = (profile?.roles ?? []).map((role) =>
     role.trim().toUpperCase().replace(/[\s-]+/g, '_'),
   );
-  const isOwner = roles.includes('OWNER');
+  const isAdmin = roles.includes('OWNER') || roles.includes('ADMIN');
   const isWarehouseStaff = roles.includes('WAREHOUSE_STAFF');
-  const accountPath = isOwner
-    ? '/admin/categories'
+  const accountPath = isAdmin
+    ? '/admin'
     : isWarehouseStaff
       ? '/admin/inventory'
       : userName
-        ? '/profile/addresses'
+        ? '/profile'
         : '/login';
-  const accountDescription = isOwner
+  const accountDescription = isAdmin
     ? 'Trang quản trị'
     : isWarehouseStaff
       ? 'Khu vực kho vận'
@@ -48,7 +99,7 @@ export function StorefrontNavigation() {
   </>;
 
   useEffect(() => {
-    clearLegacyBrowserCarts();
+    clearLegacyBrowserData();
     const refreshToken = () => setToken(getCurrentAccessToken());
     window.addEventListener(authSessionUpdatedEvent, refreshToken);
     window.addEventListener('storage', refreshToken);
@@ -84,9 +135,13 @@ export function StorefrontNavigation() {
   const submitHeaderSearch = (event: FormEvent) => {
     event.preventDefault();
     const params = new URLSearchParams(location.search);
-    if (headerSearch.trim()) params.set('searchTerm', headerSearch.trim());
+    const searchTerm = headerSearch.trim().slice(0, 200);
+    if (searchTerm) params.set('searchTerm', searchTerm);
     else params.delete('searchTerm');
-    navigate({ pathname: '/', search: params.toString() ? `?${params}` : '' });
+    params.delete('pageNumber');
+    const pathname = location.pathname.startsWith('/category/') ? location.pathname : '/';
+    setSearchDraft(null);
+    navigate({ pathname, search: params.toString() ? `?${params}` : '' });
   };
 
   if (isAuthPage) return null;
@@ -95,9 +150,7 @@ export function StorefrontNavigation() {
     return (
       <header className="sticky top-0 z-50 border-b border-blue-700 bg-[#0f56bd] text-white shadow-sm">
         <div className="mx-auto flex h-[76px] max-w-[1500px] items-center gap-3 px-3 sm:gap-5 sm:px-6">
-          <button type="button" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-[#1556bd] shadow-sm" aria-label="Mở danh mục">
-            <Menu className="h-5 w-5" />
-          </button>
+          <CategoryTreeDropdown compactTrigger />
           <Link to="/" className="flex shrink-0 items-center gap-2 text-[19px] font-black leading-none tracking-tight sm:text-[24px]" aria-label="TechStore - Trang chủ">
             <img src="/techstore-mark.svg" alt="" className="h-10 w-10" />
             <span>
@@ -111,7 +164,8 @@ export function StorefrontNavigation() {
             <input
               type="search"
               value={headerSearch}
-              onChange={(event) => setHeaderSearch(event.target.value)}
+              maxLength={200}
+              onChange={(event) => setSearchDraft({ locationKey: location.key, value: event.target.value })}
               className="h-11 w-full rounded-xl border-0 bg-white pl-11 pr-14 text-sm text-slate-800 outline-none placeholder:text-slate-400 focus:ring-2 focus:ring-blue-300"
               placeholder="Tìm điện thoại, laptop, phụ kiện..."
               aria-label="Tìm kiếm sản phẩm"
@@ -165,7 +219,8 @@ export function StorefrontNavigation() {
             <input
               type="search"
               value={headerSearch}
-              onChange={(event) => setHeaderSearch(event.target.value)}
+              maxLength={200}
+              onChange={(event) => setSearchDraft({ locationKey: location.key, value: event.target.value })}
               className="h-11 w-full rounded-lg border-0 bg-white pl-11 pr-14 text-sm text-slate-700 outline-none placeholder:text-slate-400"
               placeholder="Bạn muốn tìm gì hôm nay?"
               aria-label="Tìm kiếm sản phẩm"
@@ -200,15 +255,9 @@ export function StorefrontNavigation() {
       <nav className="border-b border-slate-100 bg-white text-slate-700">
         <div className="mx-auto flex h-12 max-w-7xl items-center justify-between px-4 text-[12px] sm:px-6 lg:px-8">
           <div className="flex items-center gap-6">
-            <button type="button" className="flex items-center gap-2 font-semibold text-slate-700">
-              <Menu className="h-4 w-4" />
-              Danh mục sản phẩm
-              <ChevronDown className="h-3.5 w-3.5" />
-            </button>
+            <CategoryTreeDropdown />
             <Link to="/" className="hidden hover:text-[#1556bd] md:block">Sản phẩm mới</Link>
-            <Link to="/" className="hidden hover:text-[#1556bd] md:block">Laptop</Link>
-            <Link to="/" className="hidden hover:text-[#1556bd] md:block">Điện thoại</Link>
-            <Link to="/" className="hidden hover:text-[#1556bd] md:block">Máy tính bảng</Link>
+            <CategoryQuickLinks />
             <Link to="/" className="hidden hover:text-[#1556bd] lg:block">Phụ kiện</Link>
             <Link to="/" className="hidden hover:text-[#1556bd] lg:block">Khuyến mãi</Link>
           </div>
@@ -220,4 +269,3 @@ export function StorefrontNavigation() {
     </header>
   );
 }
-

@@ -32,13 +32,14 @@ export interface UpdateCartItemRequest {
   quantity: number;
 }
 
-const withToken = (token: string) => ({
+const withToken = (token: string, signal?: AbortSignal) => ({
   headers: { Authorization: `Bearer ${token}` },
+  ...(signal ? { signal } : {}),
 });
 
 export const cartApi = {
-  getCart: async (token: string): Promise<CartResponse> => {
-    const response = await httpClient.get<CartResponse>('/cart', withToken(token));
+  getCart: async (token: string, signal?: AbortSignal): Promise<CartResponse> => {
+    const response = await httpClient.get<CartResponse>('/cart', withToken(token, signal));
     return response.data;
   },
 

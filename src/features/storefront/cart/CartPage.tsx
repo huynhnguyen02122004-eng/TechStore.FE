@@ -1,15 +1,14 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { AlertCircle, ArrowLeft, Minus, PackageCheck, Plus, ShoppingBag, Trash2 } from 'lucide-react';
 import type { CartItemResponse } from '../../../shared/api/endpoints/cartApi';
 import {
-  getAccountCart,
   getCartApiErrorMessage,
-  getCurrentAccessToken,
+  getInactiveProductCartError,
   removeAccountCartItem,
   updateAccountCartItem,
-  cartUpdatedEvent,
-} from '../../../services/cartService';
+} from './cartService';
+import { useAccountCart } from './useAccountCart';
 
 type CartLine = {
   id: string;
@@ -55,72 +54,53 @@ const totalLineAmounts = (lines: CartLine[]): number | null =>
     : null;
 
 export function CartPage() {
-  const token = getCurrentAccessToken();
+  const { accessToken: token, cartQuery } = useAccountCart();
   const [searchParams] = useSearchParams();
-  const [items, setItems] = useState<CartLine[]>([]);
-  const [subtotal, setSubtotal] = useState<number | null>(0);
-  const [shippingFee, setShippingFee] = useState<number | null>(null);
-  const [grandTotal, setGrandTotal] = useState<number | null>(0);
-  const [isLoading, setIsLoading] = useState(Boolean(token));
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [operationError, setOperationError] = useState<{ message: string; updatedAt: number } | null>(null);
+  const items = useMemo(() => (cartQuery.data?.items ?? []).map(fromAccountCartItem), [cartQuery.data]);
+  const subtotal = cartQuery.data
+    ? toAmount(cartQuery.data.subtotal) ?? totalLineAmounts(items)
+    : 0;
+  const shippingFee: number | null = null;
+  const grandTotal = subtotal;
+  const isLoading = Boolean(token) && cartQuery.isFetching;
+  const requestError = cartQuery.error
+    ? getInactiveProductCartError(cartQuery.error) ??
+      getCartApiErrorMessage(cartQuery.error, 'Không thể tải giỏ hàng. Vui lòng thử lại.')
+    : null;
+  const cartDataError = items.some((line) => !line.variantId)
+    ? 'API giỏ hàng không trả mã variantId cho mặt hàng; chưa thể sửa hoặc xóa mặt hàng này.'
+    : items.some((line) => line.totalPrice === null)
+      ? 'API giỏ hàng chưa trả giá hợp lệ cho một hoặc nhiều mặt hàng.'
+      : null;
+  const error = (operationError?.updatedAt === cartQuery.dataUpdatedAt ? operationError.message : null)
+    ?? requestError
+    ?? cartDataError;
   const addFailureNotice = searchParams.get('cartError') === 'add'
     ? 'Đăng nhập thành công nhưng không thể thêm cấu hình này vào giỏ. Vui lòng thử lại.'
     : null;
 
-  const refreshCart = useCallback(async () => {
-    if (!token) {
-      setItems([]);
-      setSubtotal(0);
-      setShippingFee(null);
-      setGrandTotal(0);
-      setError(null);
-      setIsLoading(false);
-      return;
-    }
-
-    setIsLoading(true);
-    try {
-      const cart = await getAccountCart(token);
-      const lines = (cart.items ?? []).map(fromAccountCartItem);
-      const lineTotal = totalLineAmounts(lines);
-      const cartSubtotal = toAmount(cart.subtotal) ?? lineTotal;
-      setItems(lines);
-      setSubtotal(cartSubtotal);
-      setShippingFee(null);
-      setGrandTotal(cartSubtotal);
-      setError(lines.some((line) => !line.variantId)
-        ? 'API giỏ hàng không trả mã variantId cho mặt hàng; chưa thể sửa hoặc xóa mặt hàng này.'
-        : lines.some((line) => line.totalPrice === null)
-          ? 'API giỏ hàng chưa trả giá hợp lệ cho một hoặc nhiều mặt hàng.'
-          : null);
-    } catch (requestError) {
-      setError(getCartApiErrorMessage(requestError, 'Không thể tải giỏ hàng. Vui lòng thử lại.'));
-    } finally {
-      setIsLoading(false);
-    }
-  }, [token]);
-
-  useEffect(() => {
-    void refreshCart();
-    window.addEventListener(cartUpdatedEvent, refreshCart);
-    return () => window.removeEventListener(cartUpdatedEvent, refreshCart);
-  }, [refreshCart]);
-
   const changeQuantity = async (item: CartLine, quantity: number) => {
     setBusyItemId(item.id);
-    setError(null);
+    setOperationError(null);
     try {
       if (!token) return;
       if (!item.variantId) {
-        setError('API giỏ hàng không trả mã variantId cho mặt hàng; chưa thể cập nhật mặt hàng này.');
+        setOperationError({
+          message: 'API giỏ hàng không trả mã variantId cho mặt hàng; chưa thể cập nhật mặt hàng này.',
+          updatedAt: cartQuery.dataUpdatedAt,
+        });
         return;
       }
       if (quantity < 1) await removeAccountCartItem(token, item.variantId);
       else await updateAccountCartItem(token, item.variantId, quantity);
-      await refreshCart();
     } catch (requestError) {
-      setError(getCartApiErrorMessage(requestError, 'Không thể cập nhật giỏ hàng. Vui lòng thử lại.'));
+      setOperationError({
+        message: getInactiveProductCartError(requestError, item.productName) ??
+          getCartApiErrorMessage(requestError, 'Không thể cập nhật giỏ hàng. Vui lòng thử lại.'),
+        updatedAt: cartQuery.dataUpdatedAt,
+      });
     } finally {
       setBusyItemId(null);
     }

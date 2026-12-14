@@ -1,33 +1,59 @@
+import type { AxiosRequestConfig } from 'axios';
 import { httpClient as axiosInstance } from '../httpClient';
 import type {
   BrandMutation,
   BrandResponse,
+  BrandQuery,
   CategoryMutation,
+  CreateCategoryMutation,
+  CategoryQuery,
   CategoryResponse,
+  CategoryDetailResponse,
+  CategoryTreeNode,
+  CategoryBreadcrumbItem,
   PagedResult,
   ProductImageMutation,
   ProductImageResponse,
   ProductMutation,
   ProductQuery,
   ProductResponse,
+  ProductStatus,
+  UpdateProductStatusRequest,
   ProductVariantMutation,
+  ProductVariantQuery,
   ProductVariantResponse,
+  CreateVariantSpecificationRequest,
+  UpdateVariantSpecificationRequest,
+  VariantSpecificationQuery,
   VariantSpecificationResponse,
 } from '../dto/catalog.dto';
 
 export type {
   BrandMutation,
   BrandResponse,
+  BrandQuery,
   CategoryMutation,
+  CreateCategoryMutation,
+  CategoryQuery,
   CategoryResponse,
+  CategoryDetailResponse,
+  CategoryTreeNode,
+  CategoryBreadcrumbItem,
   PagedResult,
   ProductImageMutation,
   ProductImageResponse,
   ProductMutation,
   ProductQuery,
   ProductResponse,
+  ProductStatus,
+  ProductStatusFilter,
+  UpdateProductStatusRequest,
   ProductVariantMutation,
+  ProductVariantQuery,
   ProductVariantResponse,
+  CreateVariantSpecificationRequest,
+  UpdateVariantSpecificationRequest,
+  VariantSpecificationQuery,
   VariantSpecificationResponse,
 } from '../dto/catalog.dto';
 
@@ -49,19 +75,64 @@ const withToken = (token: string) => ({
   headers: { Authorization: `Bearer ${token}` },
 });
 
-export const catalogService = {
-  getCategories: async (token?: string): Promise<CategoryResponse[]> => {
-    const response = await axiosInstance.get<CategoryResponse[] | { items: CategoryResponse[] }>(
+// Admin callers bind their token explicitly; storefront keeps the public client.
+const createCatalogService = (adminToken?: string) => {
+  const get = <T,>(url: string, config: AxiosRequestConfig = {}) => {
+    const isAdmin = adminToken !== undefined;
+    const catalogList = /^\/(categories|products|product-variants|product-images|variant-specifications)$/.test(url);
+    const categoryTree = url === '/categories/tree';
+    return axiosInstance.get<T>(isAdmin && categoryTree ? `/admin${url}` : url, {
+      ...config,
+      ...(isAdmin ? { headers: { ...config.headers, ...withToken(adminToken).headers } } : {}),
+      ...(isAdmin && catalogList ? { params: { ...config.params, includeHidden: true } } : {}),
+    });
+  };
+
+  const service = {
+  getPublicCategoryTree: async (signal?: AbortSignal): Promise<CategoryTreeNode[]> => {
+    const response = await axiosInstance.get<CategoryTreeNode[]>('/categories/tree', { signal });
+    return response.data;
+  },
+
+  getPublicCategoryById: async (id: string, signal?: AbortSignal): Promise<CategoryDetailResponse> => {
+    const response = await axiosInstance.get<CategoryDetailResponse>(
+      `/categories/${encodeURIComponent(id)}`,
+      { signal },
+    );
+    return response.data;
+  },
+
+  getPublicCategoryBreadcrumb: async (
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<CategoryBreadcrumbItem[]> => {
+    const response = await axiosInstance.get<CategoryBreadcrumbItem[]>(
+      `/categories/${encodeURIComponent(id)}/breadcrumb`,
+      { signal },
+    );
+    return response.data;
+  },
+
+  getCategoryTree: async (signal?: AbortSignal): Promise<CategoryTreeNode[]> =>
+    (await get<CategoryTreeNode[]>('/categories/tree', { signal })).data,
+
+  getCategories: async (token?: string, query: CategoryQuery = {}, signal?: AbortSignal): Promise<CategoryResponse[]> => {
+    const response = await get<CategoryResponse[] | { items: CategoryResponse[] }>(
       '/categories',
       {
-        params: { pageSize: 100 },
+        signal,
+        params: {
+          pageSize: query.pageSize ?? 100,
+          sortBy: query.sortBy ?? 'updatedat',
+          isDescending: query.isDescending ?? true,
+        },
         ...(token ? withToken(token) : {}),
       },
     );
     return unwrapArray(response.data);
   },
 
-  createCategory: async (token: string, category: CategoryMutation): Promise<CategoryResponse> => {
+  createCategory: async (token: string, category: CreateCategoryMutation): Promise<CategoryResponse> => {
     const response = await axiosInstance.post<CategoryResponse>('/categories', category, withToken(token));
     return response.data;
   },
@@ -74,15 +145,39 @@ export const catalogService = {
     await axiosInstance.delete(`/categories/${encodeURIComponent(categoryId)}`, withToken(token));
   },
 
-  getBrands: async (token?: string): Promise<BrandResponse[]> => {
-    const response = await axiosInstance.get<BrandResponse[] | { items: BrandResponse[] }>(
+  listBrands: async (token?: string, query: BrandQuery = {}, signal?: AbortSignal): Promise<PagedResult<BrandResponse>> => {
+    const response = await get<PagedResult<BrandResponse> | BrandResponse[]>(
       '/brands',
       {
-        params: { pageSize: 100 },
+        signal,
+        params: {
+          pageNumber: query.pageNumber ?? 1,
+          pageSize: query.pageSize ?? 100,
+          searchTerm: query.searchTerm?.trim() || undefined,
+          sortBy: query.sortBy ?? 'createdat',
+          isDescending: query.isDescending ?? true,
+        },
         ...(token ? withToken(token) : {}),
       },
     );
-    return unwrapArray(response.data);
+    if (Array.isArray(response.data)) {
+      const items = response.data;
+      return { items, pageIndex: 1, pageNumber: 1, pageSize: items.length, totalPages: 1, totalCount: items.length, hasPreviousPage: false, hasNextPage: false };
+    }
+    return response.data;
+  },
+
+  getBrands: async (token?: string, signal?: AbortSignal): Promise<BrandResponse[]> =>
+    (await service.listBrands(token, { pageNumber: 1, pageSize: 100 }, signal)).items,
+
+  uploadBrandLogo: async (token: string, file: File): Promise<{ logoUrl: string }> => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const response = await axiosInstance.post<{ logoUrl: string }>('/brands/logo', formData, {
+      ...withToken(token),
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': undefined },
+    });
+    return response.data;
   },
 
   createBrand: async (token: string, brand: BrandMutation): Promise<BrandResponse> => {
@@ -90,24 +185,33 @@ export const catalogService = {
     return response.data;
   },
 
-  updateBrand: async (token: string, brandId: string, brand: BrandMutation): Promise<void> => {
-    await axiosInstance.put(`/brands/${encodeURIComponent(brandId)}`, brand, withToken(token));
+  updateBrand: async (token: string, brandId: string, brand: BrandMutation): Promise<BrandResponse> => {
+    const response = await axiosInstance.put<BrandResponse>(`/brands/${encodeURIComponent(brandId)}`, brand, withToken(token));
+    return response.data;
   },
 
   deleteBrand: async (token: string, brandId: string): Promise<void> => {
     await axiosInstance.delete(`/brands/${encodeURIComponent(brandId)}`, withToken(token));
   },
 
-  getProducts: async (query: ProductQuery): Promise<PagedResult<ProductResponse>> => {
-    const response = await axiosInstance.get<ProductPagePayload>('/products', {
+  getProducts: async (
+    query: ProductQuery,
+    token?: string,
+    signal?: AbortSignal,
+  ): Promise<PagedResult<ProductResponse>> => {
+    const response = await get<ProductPagePayload>('/products', {
+      ...(token ? withToken(token) : {}),
+      signal,
       params: {
         pageNumber: query.pageNumber ?? query.pageIndex ?? 1,
         pageSize: query.pageSize ?? 12,
         categoryId: query.categoryId || undefined,
+        includeDescendants: query.categoryId ? query.includeDescendants : undefined,
         brandId: query.brandId || undefined,
         searchTerm: query.searchTerm?.trim() || undefined,
-        sortBy: query.sortBy || undefined,
-        isDescending: query.isDescending ?? false,
+        sortBy: query.sortBy || 'updatedat',
+        isDescending: query.isDescending ?? true,
+        status: adminToken !== undefined || token ? query.status || undefined : undefined,
       },
     });
     const data = response.data;
@@ -133,41 +237,129 @@ export const catalogService = {
     return response.data;
   },
 
-  updateProduct: async (token: string, productId: string, product: ProductMutation): Promise<void> => {
-    await axiosInstance.put(`/products/${encodeURIComponent(productId)}`, product, withToken(token));
-  },
-
-  deleteProduct: async (token: string, productId: string): Promise<void> => {
-    await axiosInstance.delete(`/products/${encodeURIComponent(productId)}`, withToken(token));
-  },
-
-  getProductById: async (id: string): Promise<ProductResponse> => {
-    const response = await axiosInstance.get<ProductResponse>(`/products/${id}`);
+  updateProduct: async (token: string, productId: string, product: ProductMutation): Promise<ProductResponse> => {
+    const response = await axiosInstance.put<ProductResponse>(`/products/${encodeURIComponent(productId)}`, product, withToken(token));
     return response.data;
   },
 
-  getVariants: async (productId: string): Promise<ProductVariantResponse[]> => {
-    const response = await axiosInstance.get<ProductVariantResponse[] | { items: ProductVariantResponse[] }>(
+  updateProductStatus: async (
+    token: string,
+    productId: string,
+    request: UpdateProductStatusRequest,
+  ): Promise<ProductResponse> => {
+    const response = await axiosInstance.patch<ProductResponse>(
+      `/products/${encodeURIComponent(productId)}/status`,
+      request,
+      withToken(token),
+    );
+    return response.data;
+  },
+
+  getProductById: async (id: string, token?: string, signal?: AbortSignal): Promise<ProductResponse> => {
+    const response = await get<ProductResponse>(`/products/${encodeURIComponent(id)}`, { ...(token ? withToken(token) : {}), signal });
+    return response.data;
+  },
+
+  getVariants: async (productId: string, query: ProductVariantQuery = {}, token?: string, signal?: AbortSignal): Promise<ProductVariantResponse[]> => {
+    const response = await get<ProductVariantResponse[] | { items: ProductVariantResponse[] }>(
       '/product-variants',
-      { params: { productId } },
+      {
+        ...(token ? withToken(token) : {}),
+        signal,
+        params: {
+          productId,
+          sortBy: query.sortBy ?? 'createdat',
+          isDescending: query.isDescending ?? true,
+        },
+      },
     );
     return unwrapArray(response.data);
   },
 
-  getProductImages: async (productId: string): Promise<ProductImageResponse[]> => {
-    const response = await axiosInstance.get<ProductImageResponse[] | { items: ProductImageResponse[] }>(
+  getProductImages: async (productId: string, signal?: AbortSignal): Promise<ProductImageResponse[]> => {
+    const response = await get<ProductImageResponse[] | { items: ProductImageResponse[] }>(
       '/product-images',
-      { params: { productId } },
+      { params: { productId }, signal },
     );
     return unwrapArray(response.data);
   },
+
+  getProductsWithPrimaryImages: async (
+    products: ProductResponse[],
+    signal?: AbortSignal,
+  ): Promise<ProductResponse[]> =>
+    Promise.all(products.map(async (product) => {
+      if (product.primaryImageUrl || product.imageUrl) return product;
+
+      try {
+        const images = await service.getProductImages(product.id, signal);
+        const primaryImage = [...images].sort((a, b) =>
+          Number(Boolean(b.isPrimary)) - Number(Boolean(a.isPrimary)) ||
+          (a.sortOrder ?? a.displayOrder ?? 0) - (b.sortOrder ?? b.displayOrder ?? 0),
+        )[0];
+
+        return primaryImage?.imageUrl
+          ? { ...product, primaryImageUrl: primaryImage.imageUrl, imageUrl: primaryImage.imageUrl }
+          : product;
+      } catch {
+        return product;
+      }
+    })),
 
   getVariantSpecifications: async (variantId: string): Promise<VariantSpecificationResponse[]> => {
-    const response = await axiosInstance.get<VariantSpecificationResponse[] | { items: VariantSpecificationResponse[] }>(
+    const response = await get<VariantSpecificationResponse[] | { items: VariantSpecificationResponse[] }>(
       '/variant-specifications',
-      { params: { variantId } },
+      { params: { variantId, pageSize: 100 } },
     );
     return unwrapArray(response.data);
+  },
+
+  listVariantSpecifications: async (
+    query: VariantSpecificationQuery,
+  ): Promise<PagedResult<VariantSpecificationResponse>> => {
+    const response = await get<PagedResult<VariantSpecificationResponse>>(
+      '/variant-specifications',
+      {
+        params: {
+          variantId: query.variantId,
+          pageNumber: query.pageNumber ?? 1,
+          pageSize: query.pageSize ?? 20,
+          searchTerm: query.searchTerm?.trim() || undefined,
+          sortBy: query.sortBy ?? 'specname',
+          isDescending: query.isDescending ?? false,
+        },
+      },
+    );
+    return response.data;
+  },
+
+  createVariantSpecification: async (
+    token: string,
+    data: CreateVariantSpecificationRequest,
+  ): Promise<VariantSpecificationResponse> => {
+    const response = await axiosInstance.post<VariantSpecificationResponse>(
+      '/variant-specifications',
+      data,
+      withToken(token),
+    );
+    return response.data;
+  },
+
+  updateVariantSpecification: async (
+    token: string,
+    id: string,
+    data: UpdateVariantSpecificationRequest,
+  ): Promise<VariantSpecificationResponse> => {
+    const response = await axiosInstance.put<VariantSpecificationResponse>(
+      `/variant-specifications/${encodeURIComponent(id)}`,
+      data,
+      withToken(token),
+    );
+    return response.data;
+  },
+
+  deleteVariantSpecification: async (token: string, id: string): Promise<void> => {
+    await axiosInstance.delete(`/variant-specifications/${encodeURIComponent(id)}`, withToken(token));
   },
 
   createVariant: async (token: string, variant: ProductVariantMutation): Promise<ProductVariantResponse> => {
@@ -179,12 +371,50 @@ export const catalogService = {
     await axiosInstance.put(`/product-variants/${encodeURIComponent(variantId)}`, variant, withToken(token));
   },
 
+  updateVariantStatus: async (token: string, variantId: string, status: ProductStatus): Promise<void> => {
+    await axiosInstance.patch(
+      `/product-variants/${encodeURIComponent(variantId)}/status`,
+      { status },
+      withToken(token),
+    );
+  },
+
   deleteVariant: async (token: string, variantId: string): Promise<void> => {
     await axiosInstance.delete(`/product-variants/${encodeURIComponent(variantId)}`, withToken(token));
   },
 
   createProductImage: async (token: string, image: ProductImageMutation): Promise<ProductImageResponse> => {
     const response = await axiosInstance.post<ProductImageResponse>('/product-images', image, withToken(token));
+    return response.data;
+  },
+
+  uploadProductImage: async (
+    token: string,
+    file: File,
+    image: { productId: string; variantId?: string; isPrimary: boolean; sortOrder: number },
+    onUploadProgress?: (progress: number | null) => void,
+  ): Promise<ProductImageResponse> => {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('productId', image.productId);
+    if (image.variantId) formData.append('variantId', image.variantId);
+    formData.append('isPrimary', String(image.isPrimary));
+    formData.append('sortOrder', String(image.sortOrder));
+
+    const response = await axiosInstance.post<ProductImageResponse>(
+      '/product-images/upload',
+      formData,
+      {
+        ...withToken(token),
+        headers: {
+          ...withToken(token).headers,
+          'Content-Type': 'multipart/form-data',
+        },
+        onUploadProgress: (event) => {
+          onUploadProgress?.(event.total ? Math.round((event.loaded / event.total) * 100) : null);
+        },
+      },
+    );
     return response.data;
   },
 
@@ -195,4 +425,9 @@ export const catalogService = {
   deleteProductImage: async (token: string, imageId: string): Promise<void> => {
     await axiosInstance.delete(`/product-images/${encodeURIComponent(imageId)}`, withToken(token));
   },
+  };
+  return service;
 };
+
+export const catalogService = createCatalogService();
+export const createAdminCatalogService = (token: string) => createCatalogService(token);

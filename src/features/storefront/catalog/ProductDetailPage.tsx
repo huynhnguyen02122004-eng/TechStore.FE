@@ -1,36 +1,36 @@
-import { useEffect, useMemo, useState } from 'react';
+import { ProductGallery } from './components/ProductGallery';
+import { ProductSpecifications } from './components/ProductSpecifications';
+import { ProductImageLightbox } from './components/ProductImageLightbox';
+import { formatCurrency } from './productDetailHelpers';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
-import {
-  AlertCircle,
-  ArrowLeft,
-  ArrowRight,
-  ChevronRight,
-  MapPin,
-  PackageCheck,
-  ShieldCheck,
-  Truck,
-} from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import axios from 'axios';
+import { AlertCircle, ChevronRight, MapPin, MessageCircle, ShieldCheck, Truck } from 'lucide-react';
 import {
   catalogService,
   type ProductImageResponse,
   type ProductResponse,
   type ProductVariantResponse,
   type VariantSpecificationResponse,
-} from '../../../services/catalogService';
-import { addOrIncrementAccountCartItem, getCartApiErrorMessage, getCurrentAccessToken } from '../../../services/cartService';
-
-const formatCurrency = (value: number) =>
-  new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND', maximumFractionDigits: 0 }).format(value);
+} from '../../../shared/api/endpoints/catalogApi';
+import { getCurrentAccessToken } from '../../../shared/auth/authSession';
+import { addOrIncrementAccountCartItem, getCartApiErrorMessage } from '../cart';
+import { openCustomerChat } from '../chat';
+import { categoryPath } from './categoryTree';
+import { publicCategoryTreeQueryKey } from './useCategoryTree';
 
 export function ProductDetailPage() {
   const { id } = useParams<{ id: string }>();
   const location = useLocation();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [product, setProduct] = useState<ProductResponse | null>(null);
   const [variants, setVariants] = useState<ProductVariantResponse[]>([]);
   const [images, setImages] = useState<ProductImageResponse[]>([]);
   const [selectedVariantId, setSelectedVariantId] = useState('');
   const [selectedImageIndex, setSelectedImageIndex] = useState(0);
+  const [isImageLightboxOpen, setIsImageLightboxOpen] = useState(false);
   const [loadedProductId, setLoadedProductId] = useState<string | null>(null);
   const [specificationResult, setSpecificationResult] = useState<{
     variantId: string;
@@ -46,12 +46,28 @@ export function ProductDetailPage() {
   const [cartError, setCartError] = useState<string | null>(null);
   const [isAddingToCart, setIsAddingToCart] = useState(false);
   const token = getCurrentAccessToken();
+  const categoryBreadcrumbQuery = useQuery({
+    queryKey: ['storefront', 'public', 'category-breadcrumb', product?.categoryId],
+    queryFn: ({ signal }) => catalogService.getPublicCategoryBreadcrumb(product?.categoryId ?? '', signal),
+    enabled: Boolean(product?.categoryId && loadedProductId === id),
+    retry: (count, requestError) =>
+      !(axios.isAxiosError(requestError) && requestError.response?.status === 404) && count < 1,
+  });
+  const categoryUnavailable = Boolean(loadedProductId === id && product && (
+    categoryBreadcrumbQuery.isError
+    && axios.isAxiosError(categoryBreadcrumbQuery.error)
+    && categoryBreadcrumbQuery.error.response?.status === 404
+  ));
 
   const isLoading = Boolean(id) && loadedProductId !== id;
   const isLoadingSpecifications = Boolean(selectedVariantId) && specificationResult?.variantId !== selectedVariantId;
   const specifications = specificationResult?.variantId === selectedVariantId ? specificationResult.items : [];
   const specificationError =
     specificationResult?.variantId === selectedVariantId ? specificationResult.error ?? null : null;
+
+  useEffect(() => {
+    if (categoryUnavailable) void queryClient.invalidateQueries({ queryKey: publicCategoryTreeQueryKey });
+  }, [categoryUnavailable, queryClient]);
 
   useEffect(() => {
     if (!id) return;
@@ -68,10 +84,12 @@ export function ProductDetailPage() {
         if (!active) return;
         setError(null);
         setProduct(productData);
-        const activeVariants = variantData.filter((variant) => !variant.status || variant.status.toUpperCase() === 'ACTIVE');
-        setVariants(activeVariants);
-        // Auto-select first active variant so cart button is immediately enabled
-        setSelectedVariantId(activeVariants[0]?.id ?? '');
+        const isInactive = productData.status?.toUpperCase() === 'INACTIVE';
+        const availableVariants = isInactive
+          ? variantData
+          : variantData.filter((variant) => !variant.status || variant.status.toUpperCase() === 'ACTIVE');
+        setVariants(availableVariants);
+        setSelectedVariantId(availableVariants[0]?.id ?? '');
         setSelectedImageIndex(0);
         setImages(
           [...imageData].sort(
@@ -81,8 +99,14 @@ export function ProductDetailPage() {
           ),
         );
       })
-      .catch(() => {
-        if (active) setError('Không thể tải thông tin sản phẩm. Vui lòng thử lại.');
+      .catch((requestError: unknown) => {
+        if (active) {
+          setError(
+            axios.isAxiosError(requestError) && requestError.response?.status === 404
+              ? 'Sản phẩm không còn khả dụng.'
+              : 'Không thể tải thông tin sản phẩm. Vui lòng thử lại.',
+          );
+        }
       })
       .finally(() => {
         if (active) setLoadedProductId(id);
@@ -125,15 +149,34 @@ export function ProductDetailPage() {
     () => variants.find((variant) => variant.id === selectedVariantId),
     [variants, selectedVariantId],
   );
+  const isProductInactive = product?.status?.toUpperCase() === 'INACTIVE';
   const selectedImage = images[selectedImageIndex]?.imageUrl ?? product?.primaryImageUrl ?? product?.imageUrl;
 
-  const moveImage = (direction: -1 | 1) => {
+  const moveImage = useCallback((direction: -1 | 1) => {
     if (images.length < 2) return;
     setSelectedImageIndex((current) => (current + direction + images.length) % images.length);
-  };
+  }, [images.length]);
+
+  useEffect(() => {
+    if (!isImageLightboxOpen) return;
+
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setIsImageLightboxOpen(false);
+      if (event.key === 'ArrowLeft') moveImage(-1);
+      if (event.key === 'ArrowRight') moveImage(1);
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isImageLightboxOpen, moveImage]);
 
   const addSelectedItemToCart = async () => {
-    if (!selectedVariant || !product || isAddingToCart) return false;
+    if (!selectedVariant || !product || isProductInactive || isAddingToCart) return false;
     if (!token) {
       const params = new URLSearchParams({
         returnUrl: `/product/${product.id}`,
@@ -159,7 +202,7 @@ export function ProductDetailPage() {
   };
 
   const buySelectedNow = async () => {
-    if (!selectedVariant) return;
+    if (!selectedVariant || isProductInactive) return;
     if (!token && product) {
       const params = new URLSearchParams({
         returnUrl: '/checkout',
@@ -192,7 +235,9 @@ export function ProductDetailPage() {
       <div className="flex min-h-[75vh] items-center justify-center bg-[#f5f7fb] px-4">
         <div className="max-w-md rounded-2xl border border-slate-200 bg-white px-8 py-10 text-center shadow-sm">
           <AlertCircle className="mx-auto h-10 w-10 text-red-500" />
-          <h1 className="mt-3 text-xl font-bold text-slate-900">{error || 'Không tìm thấy sản phẩm'}</h1>
+          <h1 className="mt-3 text-xl font-bold text-slate-900">
+            {error || 'Không tìm thấy sản phẩm'}
+          </h1>
           <Link to="/" className="mt-5 inline-flex h-11 items-center rounded-lg bg-blue-600 px-5 text-sm font-bold text-white hover:bg-blue-700">
             Về trang chủ
           </Link>
@@ -201,98 +246,96 @@ export function ProductDetailPage() {
     );
   }
 
+  if (categoryUnavailable) {
+    return (
+      <div className="flex min-h-[65vh] items-center justify-center bg-[#f5f7fb] px-4">
+        <section className="max-w-md rounded-2xl border border-slate-200 bg-white px-8 py-10 text-center shadow-sm">
+          <AlertCircle className="mx-auto h-10 w-10 text-amber-500" aria-hidden="true" />
+          <h1 className="mt-3 text-xl font-bold text-slate-900">Sản phẩm không còn khả dụng</h1>
+          <p className="mt-2 text-sm leading-6 text-slate-600">Danh mục chứa sản phẩm này không còn được hiển thị.</p>
+          <Link to="/" className="mt-5 inline-flex h-11 items-center rounded-lg bg-blue-600 px-5 text-sm font-bold text-white hover:bg-blue-700">
+            Về danh sách sản phẩm
+          </Link>
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#f5f7fb] pb-28 text-slate-800">
       <div className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-[1500px] items-center gap-2 px-4 py-3 text-sm sm:px-6">
-          <Link to="/" className="text-slate-500 hover:text-blue-600">Trang chủ</Link>
-          <ChevronRight className="h-4 w-4 text-slate-400" />
-          {product.categoryName && (
-            <>
-              <span className="text-slate-500">{product.categoryName}</span>
+          <Link to="/" className="shrink-0 text-slate-500 hover:text-blue-600">Trang chủ</Link>
+          {categoryBreadcrumbQuery.isPending ? (
+            <div className="h-4 w-32 animate-pulse rounded bg-slate-200" aria-label="Đang tải đường dẫn danh mục" />
+          ) : categoryBreadcrumbQuery.isError ? (
+            <span className="text-xs text-red-600">
+              Không thể tải đường dẫn danh mục.
+              <button type="button" onClick={() => void categoryBreadcrumbQuery.refetch()} className="ml-1 font-semibold underline">
+                Thử lại
+              </button>
+            </span>
+          ) : (categoryBreadcrumbQuery.data ?? []).map((item, index) => {
+            const isCurrent = index === (categoryBreadcrumbQuery.data?.length ?? 0) - 1;
+            return (
+              <span key={item.id} className="flex min-w-0 items-center gap-2">
               <ChevronRight className="h-4 w-4 text-slate-400" />
-            </>
-          )}
+                {isCurrent ? (
+                  <span className="truncate text-slate-500">{item.name}</span>
+                ) : (
+                  <Link to={categoryPath(item, new URLSearchParams(location.search))} className="truncate text-slate-500 hover:text-blue-600">
+                    {item.name}
+                  </Link>
+                )}
+              </span>
+            );
+          })}
+          <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
           <span className="truncate font-medium text-slate-700">{product.name}</span>
         </div>
       </div>
 
       <main className="mx-auto max-w-[1500px] px-4 pb-8 pt-5 sm:px-6">
+        {isProductInactive && (
+          <div role="status" className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900">
+            Sản phẩm này hiện đã ngừng kinh doanh. Quý khách vui lòng tham khảo các dòng sản phẩm mới hơn.
+          </div>
+        )}
         <div className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-2">
           <h1 className="text-xl font-bold tracking-tight text-slate-800 sm:text-2xl">{product.name}</h1>
           {product.brandName && <span className="text-sm text-slate-500">Thương hiệu: <strong>{product.brandName}</strong></span>}
+          <button
+            type="button"
+            onClick={() => openCustomerChat({
+              productId: product.id,
+              productVariantId: selectedVariant?.id ?? null,
+              productName: product.name,
+              variantName: selectedVariant?.variantName ?? null,
+              imageUrl: selectedImage ?? null,
+            })}
+            className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 text-sm font-bold text-blue-700 transition hover:bg-blue-100"
+          >
+            <MessageCircle className="h-4 w-4" aria-hidden="true" />
+            Tư vấn sản phẩm
+          </button>
           <a href="#specifications" className="text-sm font-medium text-blue-600 hover:text-blue-800">
             Xem thông số <span aria-hidden="true">⌄</span>
           </a>
         </div>
 
         <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(360px,1fr)]">
-          <section aria-label="Thư viện ảnh sản phẩm" className="min-w-0 overflow-hidden rounded-2xl bg-white p-4 shadow-sm sm:p-6">
-            <div className="relative flex h-[360px] items-center justify-center sm:h-[500px]">
-              {selectedImage ? (
-                <img
-                  src={selectedImage}
-                  alt={product.name}
-                  className="h-full w-full object-contain"
-                />
-              ) : (
-                <div className="flex h-full w-full flex-col items-center justify-center bg-slate-50 text-slate-400">
-                  <PackageCheck className="h-16 w-16" />
-                  <p className="mt-3 text-sm">Chưa có hình ảnh sản phẩm</p>
-                </div>
-              )}
-              {images.length > 1 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => moveImage(-1)}
-                    className="absolute left-1 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-slate-200 bg-white/95 text-slate-600 shadow-sm transition hover:bg-blue-50 hover:text-blue-600"
-                    aria-label="Ảnh trước"
-                  >
-                    <ArrowLeft className="h-5 w-5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => moveImage(1)}
-                    className="absolute right-1 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-slate-200 bg-white/95 text-slate-600 shadow-sm transition hover:bg-blue-50 hover:text-blue-600"
-                    aria-label="Ảnh tiếp theo"
-                  >
-                    <ArrowRight className="h-5 w-5" />
-                  </button>
-                </>
-              )}
-            </div>
-
-            {variants.length > 0 && <fieldset className="mt-5 border-t border-slate-100 pt-5">
-              <legend className="mb-3 text-sm font-bold text-slate-800">Chọn cấu hình</legend>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {variants.map((variant) => <label key={variant.id} className={`flex cursor-pointer items-center gap-3 rounded-xl border p-3 transition ${selectedVariantId === variant.id ? 'border-blue-500 bg-blue-50 ring-1 ring-blue-500' : 'border-slate-200 hover:border-blue-300'}`}>
-                  <input type="radio" name="variant" checked={selectedVariantId === variant.id} onChange={() => { setSelectedVariantId(variant.id); setSelectedImageIndex(0); }} className="h-4 w-4 accent-blue-600" />
-                  <img src={images.find((image) => image.isPrimary)?.imageUrl ?? images[0]?.imageUrl ?? product.imageUrl ?? ''} alt="" className="h-12 w-12 rounded-lg bg-white object-contain" />
-                  <span className="min-w-0"><span className="block truncate text-sm font-semibold">{variant.variantName}</span><span className="mt-1 block text-sm font-bold text-red-600">{formatCurrency(variant.price)}</span></span>
-                </label>)}
-              </div>
-            </fieldset>}
-
-            {images.length > 1 && (
-              <div className="mt-4 flex gap-2 overflow-x-auto pb-1">
-                {images.map((image, index) => (
-                  <button
-                    key={image.id || image.imageUrl}
-                    type="button"
-                    onClick={() => setSelectedImageIndex(index)}
-                    aria-label={`Xem ảnh ${index + 1}`}
-                    aria-pressed={index === selectedImageIndex}
-                    className={`h-[68px] w-[68px] shrink-0 overflow-hidden rounded-lg border-2 bg-white p-1 transition ${
-                      index === selectedImageIndex ? 'border-blue-500' : 'border-slate-200 hover:border-slate-400'
-                    }`}
-                  >
-                    <img src={image.imageUrl} alt="" className="h-full w-full object-contain" />
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
+          <ProductGallery
+          product={product}
+          selectedImage={selectedImage}
+          setIsImageLightboxOpen={setIsImageLightboxOpen}
+          images={images}
+          moveImage={moveImage}
+          variants={variants}
+          selectedVariantId={selectedVariantId}
+          setSelectedVariantId={setSelectedVariantId}
+          setSelectedImageIndex={setSelectedImageIndex}
+          selectedImageIndex={selectedImageIndex}
+        />
 
           <section className="rounded-2xl bg-white p-5 shadow-sm sm:p-6" aria-label="Chọn cấu hình sản phẩm">
             {variants.length > 0 ? (
@@ -361,34 +404,12 @@ export function ProductDetailPage() {
           </section>
         </div>
 
-        <section id="specifications" className="mt-6 scroll-mt-32 overflow-hidden rounded-2xl bg-white shadow-sm">
-          <div className="border-b border-slate-100 px-5 py-4">
-            <h2 className="text-lg font-bold text-slate-800">Thông số kỹ thuật</h2>
-            {selectedVariant && <p className="mt-1 text-xs text-slate-500">{selectedVariant.variantName}</p>}
-          </div>
-          {isLoadingSpecifications ? (
-            <div className="space-y-3 p-5" aria-live="polite">
-              <div className="h-10 animate-pulse rounded-lg bg-slate-100" />
-              <div className="h-10 animate-pulse rounded-lg bg-slate-100" />
-              <div className="h-10 animate-pulse rounded-lg bg-slate-100" />
-            </div>
-          ) : specificationError ? (
-            <p role="alert" className="px-5 py-4 text-sm text-red-700">{specificationError}</p>
-          ) : specifications.length > 0 ? (
-            <dl className="divide-y divide-slate-100">
-              {specifications.map((spec, index) => (
-                <div key={spec.id || `${spec.specName}-${index}`} className="grid grid-cols-[40%_60%] px-5 py-3 text-sm even:bg-slate-50">
-                  <dt className="font-medium text-slate-500">{spec.specName}</dt>
-                  <dd className="text-slate-800">{spec.specValue}{spec.unit ? ` ${spec.unit}` : ''}</dd>
-                </div>
-              ))}
-            </dl>
-          ) : (
-            <p className="px-5 py-4 text-sm text-slate-500">
-              {selectedVariant ? 'Chưa có thông số cho cấu hình này.' : 'Chưa có thông số sản phẩm.'}
-            </p>
-          )}
-        </section>
+        <ProductSpecifications
+          selectedVariant={selectedVariant}
+          isLoadingSpecifications={isLoadingSpecifications}
+          specificationError={specificationError}
+          specifications={specifications}
+        />
 
         {product.description && (
           <section className="mt-5 rounded-2xl bg-white p-5 shadow-sm sm:p-6">
@@ -397,6 +418,16 @@ export function ProductDetailPage() {
           </section>
         )}
       </main>
+
+      {isImageLightboxOpen && selectedImage && (
+        <ProductImageLightbox
+          product={product}
+          selectedImage={selectedImage}
+          setIsImageLightboxOpen={setIsImageLightboxOpen}
+          images={images}
+          moveImage={moveImage}
+        />
+      )}
 
       <div className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 shadow-[0_-8px_24px_rgba(15,23,42,0.08)] backdrop-blur">
         <div className="mx-auto flex max-w-[1500px] items-center justify-between gap-4 px-4 py-3 sm:px-6">
@@ -419,19 +450,19 @@ export function ProductDetailPage() {
             <button
               type="button"
               onClick={() => void addSelectedItemToCart()}
-              disabled={!selectedVariant || isAddingToCart}
+              disabled={!selectedVariant || isProductInactive || isAddingToCart}
               className="flex h-12 items-center justify-center rounded-xl border border-blue-500 px-3 text-xs font-bold text-blue-600 transition hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50 sm:px-5 sm:text-sm"
             >
-              <span className="sm:hidden">{isAddingToCart ? 'Đang thêm…' : 'Thêm giỏ'}</span>
-              <span className="hidden sm:inline">{isAddingToCart ? 'Đang thêm…' : 'Thêm vào giỏ'}</span>
+              <span className="sm:hidden">{isProductInactive ? 'Ngừng bán' : isAddingToCart ? 'Đang thêm…' : 'Thêm giỏ'}</span>
+              <span className="hidden sm:inline">{isProductInactive ? 'Ngừng kinh doanh' : isAddingToCart ? 'Đang thêm…' : 'Thêm vào giỏ'}</span>
             </button>
             <button
               type="button"
               onClick={() => void buySelectedNow()}
-              disabled={!selectedVariant || isAddingToCart}
+              disabled={!selectedVariant || isProductInactive || isAddingToCart}
               className="h-12 rounded-xl bg-[#1b64c7] px-4 text-xs font-bold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 sm:px-6 sm:text-sm"
             >
-              Mua ngay
+              {isProductInactive ? 'Ngừng kinh doanh' : 'Mua ngay'}
             </button>
           </div>
         </div>

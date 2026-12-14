@@ -1,64 +1,23 @@
+import { AddressEditDialog } from './components/AddressEditDialog';
+import { AddressDeleteDialog } from './components/AddressDeleteDialog';
+import { emptyAddress, getApiError, toAddressForm } from './addressHelpers';
+import { getCurrentAccessToken, clearAuthSession } from '../../../shared/auth/authSession';
 import { useEffect, useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
-import axios from 'axios';
-import { AddressDivisionFields } from '../../../shared/components/AddressDivisionFields';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AccountSidebar } from '../../../shared/layouts/AccountSidebar';
-import {
-  AlertCircle,
-  Check,
-  MapPin,
-  Pencil,
-  Phone,
-  Plus,
-  Star,
-  Trash2,
-  X,
-} from 'lucide-react';
-import { authService, clearAuthSession, isUnauthorized, retryWithRefreshedSession } from '../../../services/authService';
+import { AlertCircle, MapPin, Pencil, Phone, Plus, Star, Trash2 } from 'lucide-react';
+import { authService } from '../../../shared/api/endpoints/authApi';
+import { isUnauthorized, retryWithRefreshedSession } from '../../../shared/auth/authenticatedRequest';
 import {
   checkoutService,
   type NewShippingAddress,
   type ShippingAddress,
-} from '../../../services/checkoutService';
-import { demoAddressService } from '../../../services/demoAddressService';
-
-const emptyAddress: NewShippingAddress = {
-  recipientName: '',
-  phone: '',
-  province: '',
-  district: '',
-  ward: '',
-  streetAddress: '',
-  isDefault: false,
-};
-
-const getApiError = (error: unknown) => {
-  if (axios.isAxiosError<{ detail?: string; message?: string; errors?: Record<string, string[]> }>(error)) {
-    const validation = Object.values(error.response?.data?.errors ?? {}).flat().join(' ');
-    return validation || error.response?.data?.detail || error.response?.data?.message || (error.response
-      ? `Máy chủ trả về lỗi ${error.response.status}. Vui lòng thử lại.`
-      : 'Không thể kết nối đến máy chủ. Vui lòng thử lại.');
-  }
-  return error instanceof Error ? error.message : 'Không thể kết nối đến máy chủ. Vui lòng thử lại.';
-};
-
-const toAddressForm = (address: ShippingAddress): NewShippingAddress => ({
-  recipientName: address.recipientName,
-  phone: address.phone,
-  province: address.province,
-  provinceCode: address.provinceCode,
-  district: address.district,
-  districtCode: address.districtCode,
-  ward: address.ward,
-  wardCode: address.wardCode,
-  streetAddress: address.streetAddress,
-  isDefault: Boolean(address.isDefault),
-});
+} from '../../../shared/api/endpoints/checkoutApi';
 
 export function ProfileAddressesPage() {
   const navigate = useNavigate();
-  const token = sessionStorage.getItem('accessToken') || localStorage.getItem('accessToken');
-  const isDemo = !token;
+  const location = useLocation();
+  const token = getCurrentAccessToken() || '';
   const [addresses, setAddresses] = useState<ShippingAddress[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [pageError, setPageError] = useState<string | null>(null);
@@ -72,13 +31,12 @@ export function ProfileAddressesPage() {
   const [isDeleting, setIsDeleting] = useState(false);
 
   useEffect(() => {
+    if (!token) return;
     let active = true;
-    const loadProfile = token
-      ? retryWithRefreshedSession(token, async (validToken) => {
+    const loadProfile = retryWithRefreshedSession(token, async (validToken) => {
         await authService.getCurrentUser(validToken);
         return checkoutService.getAddresses(validToken);
-      })
-      : Promise.resolve().then(() => demoAddressService.getAll());
+      });
 
     loadProfile
       .then((savedAddresses) => {
@@ -123,17 +81,13 @@ export function ProfileAddressesPage() {
   };
 
   const reloadAddresses = async () => {
-    const savedAddresses = token
-      ? await checkoutService.getAddresses(token)
-      : demoAddressService.getAll();
+    const savedAddresses = await checkoutService.getAddresses(token);
     setAddresses(savedAddresses);
   };
 
   const submitAddress = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const requiredDivisions = token
-      ? [formData.provinceCode, formData.districtCode, formData.wardCode]
-      : [formData.province, formData.district, formData.ward];
+    const requiredDivisions = [formData.provinceCode, formData.districtCode, formData.wardCode];
     if (requiredDivisions.some((value) => !value?.trim())) {
       setFormError('Vui lòng chọn đủ tỉnh/thành phố, quận/huyện và phường/xã.');
       return;
@@ -144,16 +98,10 @@ export function ProfileAddressesPage() {
     setSuccessMessage(null);
 
     try {
-      if (token) {
-        if (editingAddressId) {
-          await checkoutService.updateAddress(token, editingAddressId, formData);
-        } else {
-          await checkoutService.createAddress(token, formData);
-        }
-      } else if (editingAddressId) {
-        demoAddressService.update(editingAddressId, formData);
+      if (editingAddressId) {
+        await checkoutService.updateAddress(token, editingAddressId, formData);
       } else {
-        demoAddressService.create(formData);
+        await checkoutService.createAddress(token, formData);
       }
 
       setShowAddressForm(false);
@@ -177,11 +125,7 @@ export function ProfileAddressesPage() {
     setPageError(null);
     setSuccessMessage(null);
     try {
-      if (token) {
-        await checkoutService.deleteAddress(token, deleteTarget.id);
-      } else {
-        demoAddressService.delete(deleteTarget.id);
-      }
+      await checkoutService.deleteAddress(token, deleteTarget.id);
       setDeleteTarget(null);
       setSuccessMessage('Đã xóa địa chỉ.');
       try {
@@ -202,12 +146,8 @@ export function ProfileAddressesPage() {
     setPageError(null);
     setSuccessMessage(null);
     try {
-      if (token) {
-        await checkoutService.updateAddress(token, address.id, payload);
-        await reloadAddresses();
-      } else {
-        setAddresses(demoAddressService.update(address.id, payload));
-      }
+      await checkoutService.updateAddress(token, address.id, payload);
+      await reloadAddresses();
       setSuccessMessage('Đã cập nhật địa chỉ mặc định.');
     } catch (updateError: unknown) {
       setPageError(getApiError(updateError));
@@ -216,6 +156,11 @@ export function ProfileAddressesPage() {
 
   const fullAddress = (address: ShippingAddress) =>
     `${address.streetAddress}, ${address.ward}, ${address.district}, ${address.province}`;
+
+  if (!token) {
+    const returnUrl = `${location.pathname}${location.search}`;
+    return <Navigate to={`/login?returnUrl=${encodeURIComponent(returnUrl)}`} replace />;
+  }
 
   return (
     <main className="min-h-[calc(100vh-7rem)] bg-slate-50/70 px-4 py-6 text-slate-900 sm:px-6 sm:py-8 lg:px-8">
@@ -232,11 +177,6 @@ export function ProfileAddressesPage() {
           </span>
         </div>
 
-        {isDemo && (
-          <p className="mb-5 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-xs leading-5 text-blue-800">
-            Bạn đang xem chế độ demo. Hồ sơ mẫu và thay đổi sổ địa chỉ được lưu trên trình duyệt này, không gửi lên máy chủ.
-          </p>
-        )}
         {pageError && (
           <div role="alert" className="mb-5 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -326,80 +266,26 @@ export function ProfileAddressesPage() {
       </div>
 
       {showAddressForm && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 p-4" onMouseDown={(event) => {
-          if (event.target === event.currentTarget && !isSaving) setShowAddressForm(false);
-        }}>
-          <section role="dialog" aria-modal="true" aria-labelledby="address-form-title" className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl sm:p-6">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h2 id="address-form-title" className="text-lg font-bold">{editingAddressId ? 'Cập nhật địa chỉ' : 'Thêm địa chỉ mới'}</h2>
-                <p className="mt-1 text-sm text-slate-500">Nhập đầy đủ thông tin người nhận và địa chỉ giao hàng.</p>
-              </div>
-              <button type="button" onClick={() => setShowAddressForm(false)} disabled={isSaving} aria-label="Đóng" className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-50">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <form onSubmit={submitAddress} className="mt-5 space-y-4">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <label className="text-sm font-semibold">Tên người nhận
-                  <input required value={formData.recipientName} onChange={(event) => updateFormField('recipientName', event.target.value)} className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 px-3 font-normal outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
-                </label>
-                <label className="text-sm font-semibold">Số điện thoại
-                  <input required type="tel" pattern="[0-9+(). -]{9,18}" value={formData.phone} onChange={(event) => updateFormField('phone', event.target.value)} className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 px-3 font-normal outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
-                </label>
-                <AddressDivisionFields
-                  address={formData}
-                  onChange={(divisions) => setFormData((current) => ({ ...current, ...divisions }))}
-                />
-                <label className="text-sm font-semibold sm:col-span-2">Số nhà, tên đường
-                  <input required value={formData.streetAddress} onChange={(event) => updateFormField('streetAddress', event.target.value)} className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 px-3 font-normal outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
-                </label>
-              </div>
-              <label className="flex cursor-pointer items-center gap-2.5 text-sm text-slate-700">
-                <input type="checkbox" checked={Boolean(formData.isDefault)} onChange={(event) => updateFormField('isDefault', event.target.checked)} className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
-                Đặt làm địa chỉ mặc định
-              </label>
-              {formError && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{formError}</p>}
-              <div className="flex flex-col-reverse gap-2 border-t border-slate-100 pt-4 sm:flex-row sm:justify-end">
-                <button type="button" onClick={() => setShowAddressForm(false)} disabled={isSaving} className="h-10 rounded-xl border border-slate-200 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
-                  Đóng
-                </button>
-                <button type="submit" disabled={isSaving} className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-bold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60">
-                  {isSaving && <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />}
-                  {isSaving ? 'Đang lưu...' : 'Lưu địa chỉ'}
-                </button>
-              </div>
-            </form>
-          </section>
-        </div>
+        <AddressEditDialog
+          isSaving={isSaving}
+          setShowAddressForm={setShowAddressForm}
+          editingAddressId={editingAddressId}
+          submitAddress={submitAddress}
+          formData={formData}
+          updateFormField={updateFormField}
+          setFormData={setFormData}
+          formError={formError}
+        />
       )}
 
       {deleteTarget && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 p-4" onMouseDown={(event) => {
-          if (event.target === event.currentTarget && !isDeleting) setDeleteTarget(null);
-        }}>
-          <section role="alertdialog" aria-modal="true" aria-labelledby="delete-address-title" className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h2 id="delete-address-title" className="text-lg font-bold">Xóa địa chỉ này?</h2>
-                <p className="mt-2 text-sm leading-6 text-slate-500">{deleteTarget.recipientName} · {fullAddress(deleteTarget)}</p>
-              </div>
-              <button type="button" onClick={() => setDeleteTarget(null)} disabled={isDeleting} aria-label="Đóng" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-50">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              <button type="button" onClick={() => setDeleteTarget(null)} disabled={isDeleting} className="h-10 rounded-xl border border-slate-200 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
-                Giữ lại
-              </button>
-              <button type="button" onClick={deleteAddress} disabled={isDeleting} className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-red-600 px-4 text-sm font-bold text-white hover:bg-red-700 disabled:opacity-60">
-                {isDeleting ? 'Đang xóa...' : 'Xóa địa chỉ'}
-                {!isDeleting && <Check className="h-4 w-4" />}
-              </button>
-            </div>
-          </section>
-        </div>
+        <AddressDeleteDialog
+          isDeleting={isDeleting}
+          setDeleteTarget={setDeleteTarget}
+          deleteTarget={deleteTarget}
+          fullAddress={fullAddress}
+          deleteAddress={deleteAddress}
+        />
       )}
     </main>
   );

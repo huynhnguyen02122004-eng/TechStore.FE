@@ -6,12 +6,53 @@ export interface CategoryResponse {
   parentId?: string | null;
   status?: 'ACTIVE' | 'INACTIVE' | string;
   children?: CategoryResponse[];
+  sortOrder?: number;
+  isVisible?: boolean;
 }
+
+export interface CategoryTreeNode {
+  id: string;
+  name: string;
+  slug: string;
+  parentId: string | null;
+  status: 'ACTIVE' | 'INACTIVE';
+  sortOrder: number;
+  isVisible: boolean;
+  children: CategoryTreeNode[];
+}
+
+export interface CategoryDetailResponse {
+  id: string;
+  name: string;
+  slug: string;
+  parentId: string | null;
+  status: 'ACTIVE' | 'INACTIVE';
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CategoryBreadcrumbItem {
+  id: string;
+  name: string;
+  slug: string;
+}
+
+export type CategoryStatus = 'ACTIVE' | 'INACTIVE';
 
 export interface CategoryMutation {
   name: string;
-  description?: string;
-  parentId?: string | null;
+  parentId: string | null;
+  sortOrder: number;
+  status: CategoryStatus;
+}
+
+export type CreateCategoryMutation = Omit<CategoryMutation, 'status'>;
+
+export interface CategoryQuery {
+  pageSize?: number;
+  sortBy?: string;
+  isDescending?: boolean;
 }
 
 export interface BrandResponse {
@@ -20,23 +61,42 @@ export interface BrandResponse {
   slug?: string;
   logoUrl?: string | null;
   status?: 'ACTIVE' | 'INACTIVE' | string;
+  createdAt?: string;
+  updatedAt?: string;
 }
+
+export type BrandStatus = 'ACTIVE' | 'INACTIVE';
 
 export interface BrandMutation {
   name: string;
+  logoUrl?: string | null;
+  status?: BrandStatus;
 }
+
+export interface BrandQuery {
+  pageNumber?: number;
+  pageSize?: number;
+  searchTerm?: string;
+  sortBy?: string;
+  isDescending?: boolean;
+}
+
+export type ProductStatus = 'ACTIVE' | 'INACTIVE';
+export type ProductStatusFilter = 'ALL' | ProductStatus;
 
 export interface ProductResponse {
   id: string;
   name: string;
   slug: string;
-  categoryId?: string;
-  brandId?: string;
-  description?: string;
+  categoryId: string;
+  brandId: string;
+  description?: string | null;
   categoryName?: string;
   brandName?: string;
-  warrantyMonths?: number;
-  status?: string;
+  warrantyMonths: number;
+  status: ProductStatus;
+  createdAt: string;
+  updatedAt: string;
   imageUrl?: string;
   primaryImageUrl?: string;
 }
@@ -47,7 +107,11 @@ export interface ProductMutation {
   name: string;
   description?: string;
   warrantyMonths: number;
-  status?: 'ACTIVE' | 'INACTIVE';
+  status?: ProductStatus;
+}
+
+export interface UpdateProductStatusRequest {
+  status: ProductStatus;
 }
 
 export interface PagedResult<T> {
@@ -66,10 +130,12 @@ export interface ProductQuery {
   pageIndex?: number;
   pageSize?: number;
   categoryId?: string;
+  includeDescendants?: boolean;
   brandId?: string;
   searchTerm?: string;
   sortBy?: string;
   isDescending?: boolean;
+  status?: ProductStatusFilter;
 }
 
 export interface ProductVariantResponse {
@@ -86,6 +152,11 @@ export interface ProductVariantResponse {
   status?: string;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface ProductVariantQuery {
+  sortBy?: string;
+  isDescending?: boolean;
 }
 
 export interface ProductVariantMutation {
@@ -117,10 +188,32 @@ export interface ProductImageResponse {
 }
 
 export interface VariantSpecificationResponse {
-  id?: string;
-  variantId?: string;
+  id: string;
+  variantId: string;
   /** Backend field name */
   specName: string;
   specValue: string;
-  unit?: string;
+  unit: string | null;
+}
+
+export interface VariantSpecificationQuery {
+  variantId?: string;
+  pageNumber?: number;
+  pageSize?: number;
+  searchTerm?: string;
+  sortBy?: 'specname' | 'specvalue';
+  isDescending?: boolean;
+}
+
+export interface CreateVariantSpecificationRequest {
+  variantId: string;
+  specName: string;
+  specValue: string;
+  unit?: string | null;
+}
+
+export interface UpdateVariantSpecificationRequest {
+  specName: string;
+  specValue: string;
+  unit?: string | null;
 }

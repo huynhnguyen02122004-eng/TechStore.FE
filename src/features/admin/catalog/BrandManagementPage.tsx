@@ -1,51 +1,41 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import axios from 'axios';
-import { AlertCircle, Pencil, Plus, Search, Tag, Trash2, X } from 'lucide-react';
-import {
-  catalogService,
-  type BrandMutation,
-  type BrandResponse,
-} from '../../../services/catalogService';
-import { demoBrandService } from '../../../services/demoBrandService';
-import { shouldUseDemoServices } from '../../../shared/api/serviceMode';
-
-const emptyBrand: BrandMutation = { name: '' };
-
-const getApiError = (error: unknown) => {
-  if (axios.isAxiosError<{ detail?: string; message?: string }>(error)) {
-    return error.response?.data?.detail || error.response?.data?.message || 'Yêu cầu chưa hoàn tất. Vui lòng thử lại.';
-  }
-  return error instanceof Error ? error.message : 'Không thể kết nối đến máy chủ.';
-};
+import { BrandFormDialog } from './brands/components/BrandFormDialog';
+import { BrandDeleteDialog } from './brands/components/BrandDeleteDialog';
+import { getApiError, isValidLogoUrl, isValidLogoFile, emptyBrand } from './brands/brandHelpers';
+import { retryWithRefreshedSession } from '../../../shared/auth/authenticatedRequest';
+import { getCurrentAccessToken } from '../../../shared/auth/authSession';
+import { useEffect, useState, type FormEvent } from 'react';
+import { AlertCircle, Pencil, Plus, Search, Tag, Trash2 } from 'lucide-react';
+import { catalogService, type BrandMutation, type BrandResponse } from '../../../shared/api/endpoints/catalogApi';
 
 export function BrandManagementPage() {
-  const token = localStorage.getItem('accessToken') || sessionStorage.getItem('accessToken') || '';
-  const isDemo = shouldUseDemoServices(token);
+  const token = getCurrentAccessToken() || '';
   const [brands, setBrands] = useState<BrandResponse[]>([]);
   const [loadedKey, setLoadedKey] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [pageNumber, setPageNumber] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingBrandId, setEditingBrandId] = useState<string | null>(null);
   const [formData, setFormData] = useState<BrandMutation>(emptyBrand);
+  const [logoFile, setLogoFile] = useState<File | null>(null);
+  const [logoPreview, setLogoPreview] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [logoUrlError, setLogoUrlError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<BrandResponse | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
-  const loadKey = isDemo ? 'demo' : 'account';
+  const loadKey = 'account';
   const isLoading = loadedKey !== loadKey;
 
   useEffect(() => {
     let active = true;
-    const request = isDemo
-      ? Promise.resolve().then(() => demoBrandService.getAll())
-      : catalogService.getBrands(token);
-
-    request
+    retryWithRefreshedSession(token, (validToken) => catalogService.listBrands(validToken, { pageNumber, pageSize: 20, searchTerm: search }))
       .then((data) => {
         if (!active) return;
-        setBrands(data);
+        setBrands(data.items);
+        setTotalPages(data.totalPages);
         setError(null);
       })
       .catch((requestError: unknown) => {
@@ -58,31 +48,33 @@ export function BrandManagementPage() {
     return () => {
       active = false;
     };
-  }, [token, isDemo, loadKey]);
+  }, [token, loadKey, search, pageNumber]);
 
-  const visibleBrands = useMemo(() => {
-    const normalizedSearch = search.trim().toLocaleLowerCase();
-    return normalizedSearch
-      ? brands.filter((brand) => brand.name.toLocaleLowerCase().includes(normalizedSearch))
-      : brands;
-  }, [brands, search]);
+  const visibleBrands = brands;
 
-  const refreshBrands = async () => {
-    const data = isDemo ? demoBrandService.getAll() : await catalogService.getBrands(token);
-    setBrands(data);
+  const refreshBrands = async (targetPage = pageNumber, targetSearch = search) => {
+    const data = await retryWithRefreshedSession(token, (validToken) => catalogService.listBrands(validToken, { pageNumber: targetPage, pageSize: 20, searchTerm: targetSearch }));
+    setBrands(data.items);
+    setTotalPages(data.totalPages);
   };
 
   const openCreateForm = () => {
     setEditingBrandId(null);
     setFormData(emptyBrand);
+    setLogoFile(null);
+    setLogoPreview('');
     setFormError(null);
+    setLogoUrlError(null);
     setIsFormOpen(true);
   };
 
   const openEditForm = (brand: BrandResponse) => {
     setEditingBrandId(brand.id);
-    setFormData({ name: brand.name });
+    setFormData({ name: brand.name, logoUrl: brand.logoUrl ?? '', status: brand.status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE' });
+    setLogoFile(null);
+    setLogoPreview(brand.logoUrl ?? '');
     setFormError(null);
+    setLogoUrlError(null);
     setIsFormOpen(true);
   };
 
@@ -93,30 +85,38 @@ export function BrandManagementPage() {
       setFormError('Vui lòng nhập tên thương hiệu.');
       return;
     }
+    const logoUrl = formData.logoUrl?.trim() ?? '';
+    if (logoFile && !isValidLogoFile(logoFile)) {
+      setLogoUrlError('Chỉ hỗ trợ ảnh JPG, JPEG, PNG hoặc WebP tối đa 5 MB.');
+      return;
+    }
+    if (logoUrl && !isValidLogoUrl(logoUrl)) {
+      setLogoUrlError('URL logo phải dùng HTTPS trên res.cloudinary.com và tối đa 1000 ký tự.');
+      return;
+    }
+    setLogoUrlError(null);
+    const payload: BrandMutation = { name, logoUrl: logoUrl || null, status: formData.status ?? 'ACTIVE' };
 
     setIsSaving(true);
     setFormError(null);
     setError(null);
     setNotice(null);
     try {
-      if (!isDemo) {
-        if (editingBrandId) {
-          await catalogService.updateBrand(token, editingBrandId, { name });
-        } else {
-          await catalogService.createBrand(token, { name });
-        }
-      } else if (editingBrandId) {
-        demoBrandService.update(editingBrandId, { name });
+      if (logoFile) payload.logoUrl = (await retryWithRefreshedSession(token, (validToken) => catalogService.uploadBrandLogo(validToken, logoFile))).logoUrl;
+      if (editingBrandId) {
+        await retryWithRefreshedSession(token, (validToken) => catalogService.updateBrand(validToken, editingBrandId, payload));
       } else {
-        demoBrandService.create({ name });
+        await retryWithRefreshedSession(token, (validToken) => catalogService.createBrand(validToken, payload));
       }
 
       setIsFormOpen(false);
-      setNotice(editingBrandId ? 'Đã cập nhật thương hiệu.' : 'Đã thêm thương hiệu.');
+      setNotice(editingBrandId ? 'Cập nhật thương hiệu thành công!' : 'Thêm thương hiệu thành công!');
       try {
-        await refreshBrands();
+        setSearch('');
+        setPageNumber(1);
+        await refreshBrands(1, '');
       } catch (refreshError: unknown) {
-        setError(`Đã lưu thương hiệu nhưng không thể tải lại danh sách. ${getApiError(refreshError)}`);
+        setError(`Lưu thương hiệu nhưng không thể tải lại danh sách. ${getApiError(refreshError)}`);
       }
     } catch (saveError: unknown) {
       setFormError(getApiError(saveError));
@@ -131,13 +131,9 @@ export function BrandManagementPage() {
     setError(null);
     setNotice(null);
     try {
-      if (!isDemo) {
-        await catalogService.deleteBrand(token, deleteTarget.id);
-      } else {
-        demoBrandService.delete(deleteTarget.id);
-      }
+      await retryWithRefreshedSession(token, (validToken) => catalogService.deleteBrand(validToken, deleteTarget.id));
       setDeleteTarget(null);
-      setNotice('Đã xóa thương hiệu.');
+      setNotice('Xóa thương hiệu thành công!');
       try {
         await refreshBrands();
       } catch (refreshError: unknown) {
@@ -166,11 +162,6 @@ export function BrandManagementPage() {
           </button>
         </div>
 
-        {isDemo && (
-          <p className="mb-5 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-xs leading-5 text-blue-800">
-            Chế độ demo: thương hiệu và thay đổi chỉ được lưu trên trình duyệt này, không gửi lên máy chủ.
-          </p>
-        )}
         {error && (
           <div role="alert" className="mb-5 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -195,7 +186,7 @@ export function BrandManagementPage() {
               <input
                 type="search"
                 value={search}
-                onChange={(event) => setSearch(event.target.value)}
+                onChange={(event) => { setSearch(event.target.value); setPageNumber(1); }}
                 placeholder="Tìm thương hiệu..."
                 aria-label="Tìm thương hiệu"
                 className="h-10 w-full rounded-xl border border-slate-200 pl-10 pr-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
@@ -204,21 +195,21 @@ export function BrandManagementPage() {
           </div>
 
           {isLoading ? (
-            <div className="space-y-3 p-5" aria-label="Đang tải thương hiệu">
+            <div className="space-y-3 p-5" aria-label="Äang tải thương hiệu">
               {[1, 2, 3].map((item) => <div key={item} className="h-14 animate-pulse rounded-xl bg-slate-100" />)}
             </div>
           ) : visibleBrands.length === 0 ? (
             <div className="px-5 py-14 text-center">
               <Tag className="mx-auto h-10 w-10 text-slate-400" />
               <h3 className="mt-3 font-semibold">{error ? 'Chưa thể tải thương hiệu' : 'Không tìm thấy thương hiệu'}</h3>
-              <p className="mt-1 text-sm text-slate-500">{error ? 'Kiểm tra kết nối hoặc quyền quản trị rồi thử lại.' : 'Thử từ khóa khác hoặc thêm thương hiệu mới.'}</p>
+              <p className="mt-1 text-sm text-slate-500">{error ? 'Kiá»ƒm tra káº¿t ná»‘i hoáº·c quyá»n quản trị rồi thử lại.' : 'Thử từ khóa khác hoặc thêm thương hiệu mới.'}</p>
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[560px] border-collapse text-left">
+              <table className="w-full min-w-[620px] border-collapse text-left">
                 <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
                   <tr>
-                    <th scope="col" className="px-5 py-3">Thương hiệu</th>
+                    <th scope="col" className="px-5 py-3">Thương hiệu và logo</th>
                     <th scope="col" className="px-5 py-3">Mã</th>
                     <th scope="col" className="px-5 py-3 text-right">Thao tác</th>
                   </tr>
@@ -228,13 +219,14 @@ export function BrandManagementPage() {
                     <tr key={brand.id} className="transition hover:bg-blue-50/40">
                       <td className="px-5 py-3.5">
                         <div className="flex items-center gap-3">
-                          <span aria-hidden="true" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-50 to-indigo-100 text-sm font-extrabold text-blue-700">
+                          <span aria-hidden="true" className="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-gradient-to-br from-blue-50 to-indigo-100 text-sm font-extrabold text-blue-700">
                             {brand.name.slice(0, 1).toUpperCase()}
+                            {brand.logoUrl && <img key={brand.logoUrl} src={brand.logoUrl} alt="" onError={(event) => { event.currentTarget.hidden = true; }} className="absolute inset-0 h-full w-full bg-white object-contain p-1" />}
                           </span>
                           <span className="text-sm font-semibold">{brand.name}</span>
                         </div>
                       </td>
-                      <td className="px-5 py-3.5 font-mono text-xs text-slate-500">{brand.id}</td>
+                      <td className="px-5 py-3.5 font-mono text-xs text-slate-500">{brand.slug ?? brand.id}</td>
                       <td className="px-5 py-3.5">
                         <div className="flex justify-end gap-2">
                           <button type="button" onClick={() => openEditForm(brand)} aria-label={`Sửa ${brand.name}`} className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700">
@@ -251,75 +243,40 @@ export function BrandManagementPage() {
               </table>
             </div>
           )}
+          {!isLoading && totalPages > 1 && <div className="flex items-center justify-between border-t border-slate-100 px-5 py-3 text-sm">
+            <span className="text-slate-500">Trang {pageNumber} / {totalPages}</span>
+            <div className="flex gap-2">
+              <button type="button" disabled={pageNumber <= 1} onClick={() => setPageNumber((page) => page - 1)} className="rounded-lg border border-slate-200 px-3 py-1.5 disabled:opacity-40">Trước</button>
+              <button type="button" disabled={pageNumber >= totalPages} onClick={() => setPageNumber((page) => page + 1)} className="rounded-lg border border-slate-200 px-3 py-1.5 disabled:opacity-40">Sau</button>
+            </div>
+          </div>}
         </section>
       </div>
 
       {isFormOpen && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 p-4" onMouseDown={(event) => {
-          if (event.target === event.currentTarget && !isSaving) setIsFormOpen(false);
-        }}>
-          <section role="dialog" aria-modal="true" aria-labelledby="brand-form-title" className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl sm:p-6">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h2 id="brand-form-title" className="text-lg font-bold">{editingBrandId ? 'Cập nhật thương hiệu' : 'Thêm thương hiệu'}</h2>
-                <p className="mt-1 text-sm text-slate-500">Nhập tên thương hiệu cần quản lý.</p>
-              </div>
-              <button type="button" onClick={() => setIsFormOpen(false)} disabled={isSaving} aria-label="Đóng" className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-50">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <form onSubmit={submitBrand} className="mt-5">
-              <label className="block text-sm font-semibold">Tên thương hiệu <span className="text-red-500">*</span>
-                <input
-                  required
-                  autoFocus
-                  value={formData.name}
-                  onChange={(event) => setFormData({ name: event.target.value })}
-                  placeholder="Ví dụ: Apple"
-                  className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 px-3 font-normal outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                />
-              </label>
-              {formError && <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{formError}</p>}
-              <div className="mt-5 flex flex-col-reverse gap-2 border-t border-slate-100 pt-4 sm:flex-row sm:justify-end">
-                <button type="button" onClick={() => setIsFormOpen(false)} disabled={isSaving} className="h-10 rounded-xl border border-slate-200 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
-                  Hủy
-                </button>
-                <button type="submit" disabled={isSaving} className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-bold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60">
-                  {isSaving && <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />}
-                  {isSaving ? 'Đang lưu...' : 'Lưu thương hiệu'}
-                </button>
-              </div>
-            </form>
-          </section>
-        </div>
+        <BrandFormDialog
+          isSaving={isSaving}
+          setIsFormOpen={setIsFormOpen}
+          editingBrandId={editingBrandId}
+          submitBrand={submitBrand}
+          formData={formData}
+          setFormData={setFormData}
+          setLogoFile={setLogoFile}
+          setLogoUrlError={setLogoUrlError}
+          setLogoPreview={setLogoPreview}
+          logoUrlError={logoUrlError}
+          logoPreview={logoPreview}
+          formError={formError}
+        />
       )}
 
       {deleteTarget && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 p-4" onMouseDown={(event) => {
-          if (event.target === event.currentTarget && !isDeleting) setDeleteTarget(null);
-        }}>
-          <section role="alertdialog" aria-modal="true" aria-labelledby="delete-brand-title" className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h2 id="delete-brand-title" className="text-lg font-bold">Xóa thương hiệu này?</h2>
-                <p className="mt-2 text-sm leading-6 text-slate-500">{deleteTarget.name}</p>
-                <p className="mt-2 text-xs leading-5 text-slate-500">Nếu thương hiệu đang được sản phẩm sử dụng, máy chủ có thể từ chối yêu cầu xóa.</p>
-              </div>
-              <button type="button" onClick={() => setDeleteTarget(null)} disabled={isDeleting} aria-label="Đóng" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-50">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              <button type="button" onClick={() => setDeleteTarget(null)} disabled={isDeleting} className="h-10 rounded-xl border border-slate-200 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
-                Giữ lại
-              </button>
-              <button type="button" onClick={deleteBrand} disabled={isDeleting} className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-red-600 px-4 text-sm font-bold text-white hover:bg-red-700 disabled:opacity-60">
-                {isDeleting ? 'Đang xóa...' : 'Xóa thương hiệu'}
-                {!isDeleting && <Trash2 className="h-4 w-4" />}
-              </button>
-            </div>
-          </section>
-        </div>
+        <BrandDeleteDialog
+          deleteTarget={deleteTarget}
+          isDeleting={isDeleting}
+          setDeleteTarget={setDeleteTarget}
+          deleteBrand={deleteBrand}
+        />
       )}
     </main>
   );

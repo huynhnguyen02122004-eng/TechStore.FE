@@ -1,5 +1,7 @@
+import { type CheckoutResult, formatCurrency, formatDate, normalizePayment, isCodPayment } from "./checkoutResultHelpers";
+import { getCurrentAccessToken } from '../../../shared/auth/authSession';
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   CheckCircle2,
@@ -11,80 +13,39 @@ import {
   RefreshCw,
   Truck,
 } from 'lucide-react';
-import {
-  checkoutService,
-  type CheckoutResponse,
-  type OrderDetailsResponse,
-  type PaymentOrderResponse,
-} from '../../../services/checkoutService';
-import { retryWithRefreshedSession } from '../../../services/authService';
-import { demoOrderService, type DemoOrderResult } from '../../../services/demoOrderService';
-
-type CheckoutResult = {
-  order: OrderDetailsResponse;
-  payment: {
-    status: string;
-    paymentReference?: string;
-  };
-};
-
-const formatCurrency = (value: number | undefined) =>
-  value === undefined
-    ? '—'
-    : new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND', maximumFractionDigits: 0 }).format(value);
-
-const formatDate = (value?: string) => {
-  if (!value) return null;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? null
-    : new Intl.DateTimeFormat('vi-VN', { dateStyle: 'medium', timeStyle: 'short' }).format(date);
-};
-
-const normalizePayment = (payment: PaymentOrderResponse): CheckoutResult['payment'] => ({
-  status: payment.payment?.status ?? payment.status ?? 'UNKNOWN',
-  paymentReference: payment.payment?.paymentReference ?? payment.paymentReference,
-});
-
-const getDemoResult = (result: DemoOrderResult): CheckoutResult => ({
-  order: result.order,
-  payment: result.payment,
-});
+import { checkoutService, type CheckoutResponse } from "../../../shared/api/endpoints/checkoutApi";
+import { retryWithRefreshedSession } from '../../../shared/auth/authenticatedRequest';
 
 export function CheckoutResultPage() {
   const [searchParams] = useSearchParams();
   const location = useLocation();
   const orderId = searchParams.get('orderId') ?? '';
-  const checkoutResponse = (location.state as { checkoutResponse?: CheckoutResponse } | null)?.checkoutResponse;
-  const token = localStorage.getItem('accessToken') || sessionStorage.getItem('accessToken');
-  const isDemoResult = orderId.startsWith('DEMO-');
+  const routeState = location.state as {
+    checkoutResponse?: CheckoutResponse;
+    paymentNotice?: string;
+  } | null;
+  const checkoutResponse = routeState?.checkoutResponse;
+  const paymentNotice = routeState?.paymentNotice;
+  const token = getCurrentAccessToken() || '';
   const [result, setResult] = useState<CheckoutResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadedKey, setLoadedKey] = useState('');
   const [reloadVersion, setReloadVersion] = useState(0);
   const [copied, setCopied] = useState(false);
   const requestKey = `${orderId}:${reloadVersion}`;
-  const isLoading = Boolean(orderId) && loadedKey !== requestKey && (isDemoResult || Boolean(token));
-  const pageError =
-    error ||
-    (!orderId ? 'Không tìm thấy mã đơn hàng trong đường dẫn.' : !isDemoResult && !token ? 'Vui lòng đăng nhập để xem kết quả đơn hàng.' : null);
+  const isLoading = Boolean(orderId) && loadedKey !== requestKey;
+  const pageError = error || (!orderId ? 'Không tìm thấy mã đơn hàng trong đường dẫn.' : null);
 
   useEffect(() => {
-    if (!orderId || (!isDemoResult && !token)) return;
+    if (!orderId || !token) return;
     let active = true;
 
     const loadResult = async (): Promise<CheckoutResult> => {
-      if (isDemoResult) {
-        const demoResult = demoOrderService.get(orderId);
-        if (!demoResult) throw new Error('Không tìm thấy dữ liệu đơn hàng demo trong phiên hiện tại.');
-        return getDemoResult(demoResult);
-      }
-
-      if (!token) throw new Error('Vui lòng đăng nhập để xem kết quả đơn hàng.');
-      const [payment, order] = await Promise.all([
+      const [payments, order] = await Promise.all([
         retryWithRefreshedSession(token, (validToken) => checkoutService.getPaymentByOrderId(validToken, orderId)),
         retryWithRefreshedSession(token, (validToken) => checkoutService.getOrderById(validToken, orderId)),
       ]);
+      const payment = payments[0] ?? {};
       return { payment: normalizePayment(payment), order };
     };
 
@@ -106,7 +67,7 @@ export function CheckoutResultPage() {
     return () => {
       active = false;
     };
-  }, [orderId, isDemoResult, token, requestKey]);
+  }, [orderId, token, requestKey]);
 
   const normalizedStatus = result?.payment.status.toUpperCase() ?? '';
   const statusDetails = useMemo(() => {
@@ -133,6 +94,11 @@ export function CheckoutResultPage() {
     window.setTimeout(() => setCopied(false), 1800);
   };
 
+  if (!token) {
+    const returnUrl = `${location.pathname}${location.search}`;
+    return <Navigate to={`/login?returnUrl=${encodeURIComponent(returnUrl)}`} replace />;
+  }
+
   if (isLoading) {
     return (
       <main className="min-h-[70vh] bg-[#f5f7fb] px-4 py-10">
@@ -152,7 +118,7 @@ export function CheckoutResultPage() {
           <AlertCircle className="mx-auto h-12 w-12 text-red-500" />
           <h1 className="mt-4 text-xl font-bold text-slate-900">Không thể tải kết quả</h1>
           <p role="alert" className="mt-2 text-sm leading-6 text-slate-500">{pageError ?? 'Không có dữ liệu đơn hàng.'}</p>
-          {orderId && !isDemoResult && token && (
+          {orderId && token && (
             <button type="button" onClick={() => setReloadVersion((version) => version + 1)} className="mt-5 inline-flex h-10 items-center gap-2 rounded-xl border border-slate-300 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50">
               <RefreshCw className="h-4 w-4" />
               Thử lại
@@ -196,11 +162,6 @@ export function CheckoutResultPage() {
   return (
     <main className="min-h-screen bg-[#f5f7fb] px-4 py-8 pb-12 text-slate-900 sm:px-6 lg:px-8">
       <div className="mx-auto max-w-5xl">
-        {isDemoResult && (
-          <p className="mb-5 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-xs leading-5 text-blue-800">
-            Đây là kết quả demo lưu trong phiên trình duyệt; không đại diện cho giao dịch thật.
-          </p>
-        )}
 
         <section className="rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm sm:p-9">
           <div className={`mx-auto flex h-16 w-16 items-center justify-center rounded-full ${iconStyles[statusDetails.tone]}`}>
@@ -214,6 +175,11 @@ export function CheckoutResultPage() {
                 ? 'Giao dịch chưa hoàn tất. Vui lòng kiểm tra thông tin hoặc liên hệ bộ phận hỗ trợ.'
                 : 'Thông tin đơn hàng và thanh toán của bạn được tổng hợp bên dưới.'}
           </p>
+          {paymentNotice && (
+            <p role="alert" className="mx-auto mt-4 max-w-xl rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-left text-sm leading-6 text-amber-800">
+              {paymentNotice}
+            </p>
+          )}
 
           <div className="mx-auto mt-5 inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-bold ring-1 ring-inset">
             <span className={`rounded-full px-3 py-1.5 ${toneStyles[statusDetails.tone]}`}>{statusDetails.label}</span>
@@ -242,7 +208,7 @@ export function CheckoutResultPage() {
             </div>
           </div>
 
-          {paymentDeadline && normalizedStatus === 'PENDING' && (
+          {paymentDeadline && normalizedStatus === 'PENDING' && !isCodPayment(result) && (
             <p className="mt-4 inline-flex items-center gap-2 text-xs text-amber-700">
               <Clock3 className="h-4 w-4" />
               Hạn thanh toán: {paymentDeadline}

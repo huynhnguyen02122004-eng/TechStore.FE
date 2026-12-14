@@ -1,48 +1,81 @@
 export interface InventoryItem {
   variantId: string;
-  productId: string;
-  productCode?: string;
-  productName: string;
-  variantName: string;
   sku: string;
-  stockQuantity: number;
+  productName: string;
+  onHand: number;
+  reserved: number;
+  available: number;
   lowStockThreshold: number;
+  isLowStock: boolean;
+  version?: string | number;
+  updatedAt?: string;
 }
 
-export interface InventoryAdjustPayload {
-  variantId: string;
-  quantity: number;
-  reason?: string;
-  mode: 'SET' | 'ADD' | 'REMOVE';
+export interface InventoryDetailResponse extends InventoryItem {
+  variantName: string;
+}
+
+export interface InventoryQuery {
+  pageNumber?: number;
+  pageSize?: number;
+  searchTerm?: string;
+  sortBy?: 'sku' | 'productname' | 'onhand' | 'available' | 'updatedat';
+  isDescending?: boolean;
 }
 
 export interface InventoryTransaction {
   id: string;
-  productId?: string;
-  productCode?: string;
-  productName?: string;
-  variantName?: string;
-  sku?: string;
-  type: 'IN' | 'OUT' | 'ADJUST';
-  changeQuantity: number;
-  quantityBefore?: number;
-  quantityAfter?: number;
+  variantId: string;
+  sku: string;
+  productName: string;
+  type: string | number;
+  onHandDelta: number;
+  reservedDelta: number;
+  orderId?: string;
+  goodsReceiptId?: string;
+  createdByUserId?: string;
+  note?: string;
   createdAt?: string;
-  performedBy?: string;
-  orderCode?: string;
+}
+
+export interface InventoryTransactionQuery {
+  pageNumber?: number;
+  pageSize?: number;
+  sortBy?: string;
+  isDescending?: boolean;
+  variantId?: string;
+  type?: number;
+  fromDate?: string;
+  toDate?: string;
   orderId?: string;
 }
 
 export interface InventoryReservation {
   id: string;
-  orderId?: string;
-  orderCode?: string;
-  productId?: string;
-  productName?: string;
-  variantName?: string;
-  sku?: string;
+  orderId: string;
+  orderItemId: string;
+  variantId: string;
+  sku: string;
+  productName: string;
   quantity: number;
-  status: 'ACTIVE' | 'RELEASED' | 'COMMITTED' | 'CANCELLED' | string;
+  status: string;
   expiresAt?: string;
   createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface InventoryReservationQuery {
+  pageNumber?: number;
+  pageSize?: number;
+  sortBy?: string;
+  isDescending?: boolean;
+  orderId?: string;
+  variantId?: string;
+  status?: string;
+}
+
+export interface InventoryAdjustPayload {
+  variantId: string;
+  newOnHand: number;
+  reason: string;
 }

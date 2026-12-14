@@ -1,0 +1,42 @@
+export const bannerSlides = [
+  {
+    eyebrow: 'TECHSTORE · ƯU ĐÃI MỖI NGÀY',
+    title: 'Công nghệ trong tầm tay',
+    description: 'Sản phẩm chính hãng – Giá tốt mỗi ngày.',
+    image: '/banners/phones.jpg',
+    imageAlt: 'Điện thoại và tai nghe không dây',
+    productLink: '',
+  },
+  {
+    eyebrow: 'HIỆU NĂNG CHO MỌI HÀNH TRÌNH',
+    title: 'Bứt phá giới hạn cùng laptop mới',
+    description: 'Chọn thiết bị mạnh mẽ cho học tập, công việc và sáng tạo.',
+    image: '/banners/laptops.jpg',
+    imageAlt: 'Laptop hiện đại trên bàn làm việc',
+    productLink: '',
+  },
+  {
+    eyebrow: 'ÂM THANH · PHỤ KIỆN',
+    title: 'Đắm chìm trong chất âm riêng',
+    description: 'Phụ kiện công nghệ tinh tế, nâng tầm từng khoảnh khắc.',
+    image: '/banners/audio.jpg',
+    imageAlt: 'Tai nghe chụp tai màu đen',
+    productLink: '',
+  },
+  {
+    eyebrow: 'THIẾT BỊ · PHỤ KIỆN CHÍNH HÃNG',
+    title: 'Nâng cấp góc công nghệ của bạn',
+    description: 'Khám phá thiết bị phù hợp với phong cách và nhu cầu mỗi ngày.',
+    image: '/banners/gadgets.jpg',
+    imageAlt: 'Laptop, điện thoại và tai nghe trên nền sáng',
+    productLink: '',
+  },
+  {
+    eyebrow: 'MUA SẮM THÔNG MINH TẠI TECHSTORE',
+    title: 'Chọn đúng thiết bị, sẵn sàng bứt phá',
+    description: 'Sản phẩm chính hãng, tư vấn tận tâm và giá tốt mỗi ngày.',
+    image: '/banners/work-setup.jpg',
+    imageAlt: 'Nhiều thiết bị công nghệ trên bàn làm việc',
+    productLink: '',
+  },
+];

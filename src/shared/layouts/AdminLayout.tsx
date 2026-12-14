@@ -1,131 +1,59 @@
-import { useEffect, useState } from 'react';
+import {
+  warehouseAllowedPaths,
+  shipperAllowedPaths,
+  breadcrumbLabels,
+  normalizeRoles,
+  getAdminRole,
+  filterMenuGroups,
+  roleLabel,
+} from './adminNavigation';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import axios from 'axios';
+import { Bell, ChevronRight, LogOut, Menu, Store, UserRound, X } from 'lucide-react';
+import { authService } from '../api/endpoints/authApi';
 import {
-  Bell,
-  Boxes,
-  ChevronRight,
-  CreditCard,
-  FolderTree,
-  LogOut,
-  Menu,
-  Package,
-  ReceiptText,
-  Store,
-  Tags,
-  Truck,
-  UserRound,
-  Warehouse,
-  X,
-} from 'lucide-react';
-import type { LucideIcon } from 'lucide-react';
-import {
-  authService,
+  authSessionUpdatedEvent,
   clearAuthSession,
+  getCurrentAccessToken,
   getSavedUserProfile,
-  retryWithRefreshedSession,
-  type UserProfile,
-} from '../../services/authService';
+} from '../auth/authSession';
+import { retryWithRefreshedSession } from '../auth/authenticatedRequest';
+import type { UserProfile } from '../api/dto/auth.dto';
 
-type AdminRole = 'OWNER' | 'WAREHOUSE_STAFF';
-
-interface AdminMenuItem {
-  to: string;
-  label: string;
-  icon: LucideIcon;
-}
-
-interface AdminMenuGroup {
-  label: string;
-  items: AdminMenuItem[];
-}
-
-const warehouseAllowedPaths = new Set([
-  '/admin/inventory',
-  '/admin/inventory/transactions',
-  '/admin/shipments',
-  '/admin/products',
-  '/admin/orders',
-]);
-
-const menuGroups: AdminMenuGroup[] = [
-  {
-    label: 'Hàng hóa',
-    items: [
-      { to: '/admin/categories', label: 'Quản lý danh mục', icon: FolderTree },
-      { to: '/admin/brands', label: 'Quản lý thương hiệu', icon: Tags },
-      { to: '/admin/products', label: 'Quản lý sản phẩm', icon: Package },
-    ],
-  },
-  {
-    label: 'Bán hàng',
-    items: [
-      { to: '/admin/orders', label: 'Quản lý đơn hàng', icon: ReceiptText },
-      { to: '/admin/payments', label: 'Thanh toán', icon: CreditCard },
-      { to: '/admin/shipments', label: 'Vận đơn', icon: Truck },
-    ],
-  },
-  {
-    label: 'Kho vận',
-    items: [
-      { to: '/admin/inventory', label: 'Quản lý tồn kho', icon: Warehouse },
-      { to: '/admin/inventory/transactions', label: 'Lịch sử & Giữ hàng', icon: Boxes },
-    ],
-  },
-];
-
-const breadcrumbLabels: Record<string, string> = {
-  admin: 'Quản trị',
-  categories: 'Danh mục',
-  brands: 'Thương hiệu',
-  products: 'Sản phẩm',
-  orders: 'Đơn hàng',
-  payments: 'Thanh toán',
-  shipments: 'Vận đơn',
-  inventory: 'Tồn kho',
-  transactions: 'Lịch sử & Giữ hàng',
-};
-
-function normalizeRoles(profile: UserProfile | null): string[] {
-  return (profile?.roles ?? []).map((role) => role.trim().toUpperCase().replace(/[\s-]+/g, '_'));
-}
-
-function getAdminRole(profile: UserProfile | null, token: string): AdminRole | null {
-  if (!token) return 'OWNER';
-  const roles = normalizeRoles(profile);
-  if (roles.includes('OWNER')) return 'OWNER';
-  if (roles.includes('WAREHOUSE_STAFF')) return 'WAREHOUSE_STAFF';
-  return null;
-}
-
-function filterMenuGroups(role: AdminRole | null): AdminMenuGroup[] {
-  if (role === 'WAREHOUSE_STAFF') {
-    return menuGroups
-      .map((group) => ({
-        ...group,
-        items: group.items.filter((item) => warehouseAllowedPaths.has(item.to)),
-      }))
-      .filter((group) => group.items.length > 0);
-  }
-  return role === 'OWNER' ? menuGroups : [];
-}
-
-function roleLabel(role: AdminRole | null, token: string): string {
-  if (!token) return 'OWNER · Chế độ demo';
-  if (role === 'OWNER') return 'OWNER';
-  if (role === 'WAREHOUSE_STAFF') return 'WAREHOUSE_STAFF';
-  return 'Không có quyền quản trị';
-}
+const NotificationCenter = lazy(() =>
+  import('../../features/admin/notifications').then(({ NotificationCenter: component }) => ({ default: component })),
+);
 
 export function AdminLayout() {
   const location = useLocation();
   const navigate = useNavigate();
-  const token = sessionStorage.getItem('accessToken') || localStorage.getItem('accessToken') || '';
+  const [token, setToken] = useState(() => getCurrentAccessToken() || '');
   const [profile, setProfile] = useState<UserProfile | null>(() => getSavedUserProfile());
   const [loggingOut, setLoggingOut] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const role = getAdminRole(profile, token);
+  const role = getAdminRole(profile);
   const visibleGroups = filterMenuGroups(role);
+  const canManage = role === 'OWNER' || role === 'ADMIN';
+  const canUpdateShipment = canManage || normalizeRoles(profile).includes('SHIPPER');
+
+  useEffect(() => {
+    const refreshAuthState = () => {
+      setToken(getCurrentAccessToken() || '');
+      setProfile(getSavedUserProfile());
+    };
+    window.addEventListener(authSessionUpdatedEvent, refreshAuthState);
+    const refreshAuthFromStorage = (event: StorageEvent) => {
+      if (event.key === null || ['accessToken', 'user', 'tokenType', 'accessTokenExpiresAtUtc'].includes(event.key)) {
+        refreshAuthState();
+      }
+    };
+    window.addEventListener('storage', refreshAuthFromStorage);
+    return () => {
+      window.removeEventListener(authSessionUpdatedEvent, refreshAuthState);
+      window.removeEventListener('storage', refreshAuthFromStorage);
+    };
+  }, []);
 
   useEffect(() => {
     if (!token) return;
@@ -141,8 +69,17 @@ export function AdminLayout() {
     };
   }, [token]);
 
-  if (token && role === null) return <Navigate to="/" replace />;
-  if (role === 'WAREHOUSE_STAFF' && !warehouseAllowedPaths.has(location.pathname)) {
+  if (!token) {
+    const returnUrl = `${location.pathname}${location.search}`;
+    return <Navigate to={`/login?returnUrl=${encodeURIComponent(returnUrl)}`} replace />;
+  }
+  if (role === null) return <Navigate to="/" replace />;
+  if (role === 'SHIPPER' && !shipperAllowedPaths.has(location.pathname)) {
+    return <Navigate to="/admin/shipments" replace />;
+  }
+  const path = location.pathname.replace(/\/+$/, '');
+  const warehouseDetail = /^\/admin\/(orders|returns|goods-receipts)\/[^/]+$/.test(path);
+  if (role === 'WAREHOUSE_STAFF' && !warehouseAllowedPaths.has(path) && !warehouseDetail) {
     return <Navigate to="/admin/inventory" replace />;
   }
 
@@ -168,7 +105,7 @@ export function AdminLayout() {
           <img src="/techstore-mark.svg" alt="" className="h-9 w-9" />
           <span>
             <strong className="block text-[17px] leading-none text-slate-900">TechStore</strong>
-            <span className="mt-1 block text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">Admin Center</span>
+            <span className="mt-1 block text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">TRUNG TÂM QUẢN LÝ</span>
           </span>
         </Link>
       </div>
@@ -182,10 +119,11 @@ export function AdminLayout() {
                 <li key={to}>
                   <NavLink
                     to={to}
+                    end={to === '/admin'}
                     onClick={() => setMobileMenuOpen(false)}
                     className={({ isActive }) =>
                       `flex items-center gap-3 rounded-lg py-2 px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
-                        isActive
+                        (isActive || (to === '/admin' && location.pathname === '/admin/dashboard'))
                           ? 'bg-blue-50 font-semibold text-blue-700'
                           : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                       }`
@@ -193,7 +131,7 @@ export function AdminLayout() {
                   >
                     {({ isActive }) => (
                       <>
-                        <Icon className={`h-[18px] w-[18px] shrink-0 ${isActive ? 'text-blue-600' : 'text-slate-500'}`} aria-hidden="true" />
+                        <Icon className={`h-[18px] w-[18px] shrink-0 ${(isActive || (to === '/admin' && location.pathname === '/admin/dashboard')) ? 'text-blue-600' : 'text-slate-500'}`} aria-hidden="true" />
                         <span className="truncate">{label}</span>
                       </>
                     )}
@@ -212,7 +150,7 @@ export function AdminLayout() {
           </span>
           <div className="min-w-0">
             <p className="truncate text-xs font-bold text-slate-900" title={displayName}>{displayName}</p>
-            <p className="mt-0.5 truncate text-[10px] font-medium text-slate-500">{roleLabel(role, token)}</p>
+            <p className="mt-0.5 truncate text-[10px] font-medium text-slate-500">{roleLabel(role)}</p>
           </div>
         </div>
         <Link to="/" className="flex h-9 items-center gap-3 rounded-lg px-3 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900">
@@ -259,7 +197,7 @@ export function AdminLayout() {
                 <span key={`${segment}-${index}`} className="flex min-w-0 items-center">
                   {index > 0 && <ChevronRight className="mx-1 h-4 w-4 shrink-0 text-slate-300" aria-hidden="true" />}
                   <span className={index === segments.length - 1 ? 'truncate font-semibold text-slate-800' : 'truncate text-slate-500'}>
-                    {breadcrumbLabels[segment] || segment}
+                    {breadcrumbLabels[segment] || (segment === 'users' ? 'Người dùng' : segment)}
                   </span>
                 </span>
               ))}
@@ -267,14 +205,17 @@ export function AdminLayout() {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3">
-            <button type="button" aria-label="Thông báo" className="relative flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50">
-              <Bell className="h-[18px] w-[18px]" />
-              <span className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-red-500 ring-2 ring-white" aria-hidden="true" />
-            </button>
+            {canManage || role === 'WAREHOUSE_STAFF'
+              ? <Suspense fallback={<button type="button" aria-label="Đang tải thông báo" className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 text-slate-600"><Bell className="h-[18px] w-[18px]" aria-hidden="true" /></button>}>
+                <NotificationCenter key={profile?.id + ':' + role} accountId={profile?.id ?? ''} />
+              </Suspense>
+              : <button type="button" aria-label="Thông báo" className="relative flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50">
+                <Bell className="h-[18px] w-[18px]" aria-hidden="true" />
+              </button>}
             <div className="hidden h-8 border-l border-slate-200 sm:block" />
             <div className="hidden min-w-0 text-right sm:block">
               <p className="max-w-36 truncate text-xs font-bold text-slate-900">{displayName}</p>
-              <p className="mt-0.5 max-w-36 truncate text-[10px] font-medium text-slate-500">{roleLabel(role, token)}</p>
+              <p className="mt-0.5 max-w-36 truncate text-[10px] font-medium text-slate-500">{roleLabel(role)}</p>
             </div>
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-700">
               <UserRound className="h-[18px] w-[18px]" aria-hidden="true" />
@@ -282,7 +223,7 @@ export function AdminLayout() {
           </div>
         </header>
 
-        <Outlet />
+        <Outlet key={profile?.id + ':' + role} context={{ canManage, canUpdateShipment }} />
       </div>
     </div>
   );

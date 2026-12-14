@@ -10,6 +10,16 @@ export default defineConfig({
         target: 'http://localhost:5091',
         changeOrigin: true,
       },
+      '/hubs/chat': {
+        target: 'http://localhost:5091',
+        changeOrigin: true,
+        ws: true,
+      },
+      '/hubs/notifications': {
+        target: 'http://localhost:5091',
+        changeOrigin: true,
+        ws: true,
+      },
     },
   },
 })

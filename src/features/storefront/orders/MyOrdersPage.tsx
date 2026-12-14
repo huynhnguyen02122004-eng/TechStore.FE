@@ -1,86 +1,58 @@
+import { formatCurrency, formatDate, paymentMethodLabel, paymentStatusLabel, paymentStatusStyles, getApiError } from './myOrdersHelpers';
+import { getCurrentAccessToken } from '../../../shared/auth/authSession';
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
-import axios from 'axios';
+import { Link, Navigate, useLocation } from 'react-router-dom';
 import {
   AlertCircle,
   CalendarDays,
   ChevronRight,
   ClipboardList,
+  CreditCard,
+  Clock3,
   PackageCheck,
+  RefreshCw,
   Search,
   ShoppingBag,
 } from 'lucide-react';
-import { checkoutService, type OrderDetailsResponse } from '../../../services/checkoutService';
-import { demoOrderService } from '../../../services/demoOrderService';
+import {
+  checkoutService,
+  type OrderDetailsResponse,
+  type PaymentMethod,
+  type PaymentOrderResponse,
+} from '../../../shared/api/endpoints/checkoutApi';
+import { retryWithRefreshedSession } from '../../../shared/auth/authenticatedRequest';
 import { AccountSidebar } from '../../../shared/layouts/AccountSidebar';
-
-const orderStatuses = [
-  { value: '', label: 'Tất cả đơn hàng' },
-  { value: 'PENDING_PAYMENT', label: 'Chờ thanh toán' },
-  { value: 'CONFIRMED', label: 'Đã xác nhận' },
-  { value: 'PACKING', label: 'Đang chuẩn bị' },
-  { value: 'READY_TO_SHIP', label: 'Chờ giao hàng' },
-  { value: 'SHIPPED', label: 'Đang giao' },
-  { value: 'DELIVERED', label: 'Đã giao' },
-  { value: 'CANCELLED', label: 'Đã hủy' },
-];
-
-const statusStyles: Record<string, string> = {
-  PENDING_PAYMENT: 'bg-amber-50 text-amber-700 ring-amber-200',
-  CONFIRMED: 'bg-blue-50 text-blue-700 ring-blue-200',
-  PACKING: 'bg-indigo-50 text-indigo-700 ring-indigo-200',
-  READY_TO_SHIP: 'bg-violet-50 text-violet-700 ring-violet-200',
-  SHIPPED: 'bg-cyan-50 text-cyan-700 ring-cyan-200',
-  DELIVERED: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
-  CANCELLED: 'bg-red-50 text-red-700 ring-red-200',
-};
-
-const statusLabels = new Map(
-  orderStatuses.filter((status) => status.value).map((status) => [status.value, status.label]),
-);
-
-const formatCurrency = (value?: number) =>
-  value === undefined
-    ? '—'
-    : new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND', maximumFractionDigits: 0 }).format(value);
-
-const formatDate = (value?: string) => {
-  if (!value) return 'Ngày đặt hàng chưa có';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? 'Ngày đặt hàng chưa có'
-    : new Intl.DateTimeFormat('vi-VN', { dateStyle: 'medium', timeStyle: 'short' }).format(date);
-};
-
-const getApiError = (error: unknown) => {
-  if (axios.isAxiosError<{ detail?: string; message?: string }>(error)) {
-    return error.response?.data?.detail || error.response?.data?.message || 'Không thể tải đơn hàng. Vui lòng thử lại.';
-  }
-  return error instanceof Error ? error.message : 'Không thể tải đơn hàng. Vui lòng thử lại.';
-};
+import { formatPaymentCountdown, getPaymentTimeRemainingSeconds, isPaymentPending } from './paymentCountdown';
 
 export function MyOrdersPage() {
-  const [selectedStatus, setSelectedStatus] = useState('');
+  const location = useLocation();
   const [search, setSearch] = useState('');
   const [orders, setOrders] = useState<OrderDetailsResponse[]>([]);
+  const [paymentsByOrder, setPaymentsByOrder] = useState<Record<string, PaymentOrderResponse | null>>({});
+  const [paymentLookupErrors, setPaymentLookupErrors] = useState<Record<string, string>>({});
   const [loadedKey, setLoadedKey] = useState('');
+  const [loadedPaymentLookupKey, setLoadedPaymentLookupKey] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const token = localStorage.getItem('accessToken') || sessionStorage.getItem('accessToken');
-  const requestKey = `${token ? 'account' : 'demo'}:${selectedStatus}`;
+  const [reloadVersion, setReloadVersion] = useState(0);
+  const [pendingActionOrderId, setPendingActionOrderId] = useState<string | null>(null);
+  const [pendingActionErrors, setPendingActionErrors] = useState<Record<string, string>>({});
+  const [now, setNow] = useState(0);
+  const token = getCurrentAccessToken() || '';
+  const requestKey = `${token}:${reloadVersion}`;
   const isLoading = loadedKey !== requestKey;
+  const orderIdsKey = orders.map((order) => order.id).join('|');
+  const paymentLookupRequestKey = `${token}:${orderIdsKey}:${reloadVersion}`;
+  const isLoadingPayments = orders.length > 0 && loadedPaymentLookupKey !== paymentLookupRequestKey;
+  const hasLoadedPayments = loadedPaymentLookupKey === paymentLookupRequestKey;
+  const paymentLookupErrorCount = hasLoadedPayments ? Object.keys(paymentLookupErrors).length : 0;
+  const hasActivePaymentCountdown = orders.some((order) =>
+    isPaymentPending(order.status) && (getPaymentTimeRemainingSeconds(order.paymentExpiresAt, now) ?? 0) > 0,
+  );
 
   useEffect(() => {
+    if (!token) return;
     let active = true;
-    const loadOrders = token
-      ? checkoutService.getMyOrders(token, selectedStatus || undefined)
-      : Promise.resolve().then(() =>
-          demoOrderService
-            .getAll()
-            .map(({ order }) => order)
-            .filter((order) => !selectedStatus || order.status?.toUpperCase() === selectedStatus),
-        );
-
-    loadOrders
+    retryWithRefreshedSession(token, (validToken) => checkoutService.getMyOrders(validToken))
       .then((data) => {
         if (!active) return;
         setOrders(data);
@@ -96,13 +68,113 @@ export function MyOrdersPage() {
     return () => {
       active = false;
     };
-  }, [token, selectedStatus, requestKey]);
+  }, [token, requestKey]);
+
+  useEffect(() => {
+    const frameId = window.requestAnimationFrame(() => setNow(Date.now()));
+    return () => window.cancelAnimationFrame(frameId);
+  }, []);
+
+  useEffect(() => {
+    if (!hasActivePaymentCountdown) return;
+    const intervalId = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(intervalId);
+  }, [hasActivePaymentCountdown]);
+
+  useEffect(() => {
+    if (!token || !orders.length) return;
+    let active = true;
+    const ordersNeedingPaymentInfo = orders.filter((order) =>
+      !String(order.paymentMethod ?? '').trim() || !String(order.paymentStatus ?? '').trim(),
+    );
+    Promise.all(ordersNeedingPaymentInfo.map(async (order) => {
+      try {
+        const payments = await retryWithRefreshedSession(token, (validToken) =>
+          checkoutService.getPaymentByOrderId(validToken, order.id),
+        );
+        const latestPayment = [...payments].sort((left, right) => {
+          const leftDate = Date.parse(left.createdAt ?? '');
+          const rightDate = Date.parse(right.createdAt ?? '');
+          if (!Number.isFinite(leftDate)) return Number.isFinite(rightDate) ? 1 : 0;
+          if (!Number.isFinite(rightDate)) return -1;
+          return rightDate - leftDate;
+        })[0] ?? null;
+        return { orderId: order.id, payment: latestPayment, error: null };
+      } catch (requestError: unknown) {
+        return { orderId: order.id, payment: null, error: getApiError(requestError) };
+      }
+    })).then((results) => {
+      if (!active) return;
+      const nextPayments: Record<string, PaymentOrderResponse | null> = {};
+      const nextErrors: Record<string, string> = {};
+      results.forEach((result) => {
+        nextPayments[result.orderId] = result.payment;
+        if (result.error) nextErrors[result.orderId] = result.error;
+      });
+      setPaymentsByOrder(nextPayments);
+      setPaymentLookupErrors(nextErrors);
+      setLoadedPaymentLookupKey(paymentLookupRequestKey);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [token, orders, paymentLookupRequestKey]);
 
   const visibleOrders = useMemo(() => {
     const normalizedSearch = search.trim().toLocaleLowerCase();
     if (!normalizedSearch) return orders;
     return orders.filter((order) => order.orderCode?.toLocaleLowerCase().includes(normalizedSearch));
   }, [orders, search]);
+
+  const initiateOrderPayment = async (orderId: string, method: PaymentMethod) => {
+    const paymentTab = method === 'VNPAY' ? window.open('about:blank', '_blank') : null;
+    setPendingActionOrderId(orderId);
+    setPendingActionErrors((current) => ({ ...current, [orderId]: '' }));
+    try {
+      const payment = await retryWithRefreshedSession(token, (validToken) =>
+        checkoutService.initiatePayment(validToken, orderId, method),
+      );
+      if (method === 'VNPAY') {
+        if (!payment.paymentUrl) throw new Error('API thanh toán không trả về liên kết VNPay.');
+        if (paymentTab && !paymentTab.closed) {
+          paymentTab.location.href = payment.paymentUrl;
+        } else {
+          setPendingActionErrors((current) => ({
+            ...current,
+            [orderId]: 'Trình duyệt đã chặn tab thanh toán. Hãy cho phép cửa sổ bật lên rồi thử lại.',
+          }));
+        }
+      }
+      setReloadVersion((version) => version + 1);
+    } catch (requestError: unknown) {
+      if (paymentTab && !paymentTab.closed) paymentTab.close();
+      setPendingActionErrors((current) => ({ ...current, [orderId]: getApiError(requestError) }));
+    } finally {
+      setPendingActionOrderId(null);
+    }
+  };
+
+  const cancelPendingOrder = async (orderId: string) => {
+    if (!window.confirm('Bạn có chắc muốn hủy đơn hàng này?')) return;
+    setPendingActionOrderId(orderId);
+    setPendingActionErrors((current) => ({ ...current, [orderId]: '' }));
+    try {
+      await retryWithRefreshedSession(token, (validToken) =>
+        checkoutService.cancelOrder(validToken, orderId, 'Khách hàng yêu cầu hủy đơn hàng.'),
+      );
+      setReloadVersion((version) => version + 1);
+    } catch (requestError: unknown) {
+      setPendingActionErrors((current) => ({ ...current, [orderId]: getApiError(requestError) }));
+    } finally {
+      setPendingActionOrderId(null);
+    }
+  };
+
+  if (!token) {
+    const returnUrl = `${location.pathname}${location.search}`;
+    return <Navigate to={`/login?returnUrl=${encodeURIComponent(returnUrl)}`} replace />;
+  }
 
   return (
     <main className="min-h-[calc(100vh-7rem)] bg-slate-50/70 px-4 py-6 text-slate-900 sm:px-6 sm:py-8 lg:px-8">
@@ -113,7 +185,7 @@ export function MyOrdersPage() {
           <div>
             <p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-600">Tài khoản của bạn</p>
             <h1 className="mt-1 text-2xl font-black tracking-tight text-slate-950 sm:text-[28px]">Đơn hàng của tôi</h1>
-            <p className="mt-1.5 text-sm text-slate-500">Theo dõi trạng thái và xem lại các đơn hàng đã đặt.</p>
+            <p className="mt-1.5 text-sm text-slate-500">Xem lại các đơn hàng và thông tin thanh toán của bạn.</p>
           </div>
           <label className="relative block w-full sm:max-w-xs">
             <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -128,37 +200,16 @@ export function MyOrdersPage() {
           </label>
         </div>
 
-        {!token && (
-          <p className="mb-5 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-xs leading-5 text-blue-800">
-            Bạn đang xem các đơn demo trong phiên này. Đăng nhập để xem đơn hàng thực tế.
-          </p>
-        )}
-
-        <section className="mb-5 overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
-          <div className="flex gap-2 overflow-x-auto px-4 py-3" role="tablist" aria-label="Lọc đơn hàng theo trạng thái">
-            {orderStatuses.map((status) => (
-              <button
-                key={status.value || 'all'}
-                type="button"
-                role="tab"
-                aria-selected={selectedStatus === status.value}
-                onClick={() => setSelectedStatus(status.value)}
-                className={`shrink-0 rounded-lg border px-3.5 py-2 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
-                  selectedStatus === status.value
-                    ? 'border-blue-600 bg-blue-600 text-white shadow-sm'
-                    : 'border-slate-200 bg-white text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700'
-                }`}
-              >
-                {status.label}
-              </button>
-            ))}
-          </div>
-        </section>
-
         {error && (
           <div role="alert" className="mb-5 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{error}</span>
+          </div>
+        )}
+        {paymentLookupErrorCount > 0 && (
+          <div role="alert" className="mb-5 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>Không tải được thông tin thanh toán của {paymentLookupErrorCount} đơn hàng. Hãy mở chi tiết đơn để xem lại giao dịch.</span>
           </div>
         )}
 
@@ -187,8 +238,19 @@ export function MyOrdersPage() {
               </p>
             </div>
             {visibleOrders.map((order) => {
-              const status = order.status?.toUpperCase() ?? '';
               const items = order.items ?? [];
+              const paymentSeconds = getPaymentTimeRemainingSeconds(order.paymentExpiresAt, now);
+              const isPendingPayment = isPaymentPending(order.status) && paymentSeconds !== null && paymentSeconds > 0;
+              const payment = paymentsByOrder[order.id];
+              const paymentStatus = payment?.status ?? payment?.payment?.status ?? order.paymentStatus;
+              const paymentMethod = payment?.method ?? payment?.paymentMethod ?? order.paymentMethod;
+              const paymentMethodText = paymentLookupErrors[order.id] && !payment && !order.paymentMethod
+                ? 'Không tải được phương thức'
+                : isLoadingPayments && !order.paymentMethod
+                  ? 'Đang tải phương thức...'
+                  : hasLoadedPayments && !payment && !order.paymentMethod && !paymentLookupErrors[order.id]
+                    ? 'Chưa có giao dịch'
+                    : paymentMethodLabel(paymentMethod, payment?.provider);
               return (
                 <article key={order.id} className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                   <div className="flex flex-col gap-3 border-b border-slate-100 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
@@ -201,9 +263,24 @@ export function MyOrdersPage() {
                         {formatDate(order.createdAt)}
                       </p>
                     </div>
-                    <span className={`w-fit rounded-full px-3 py-1.5 text-xs font-bold ring-1 ring-inset ${statusStyles[status] ?? 'bg-slate-100 text-slate-700 ring-slate-200'}`}>
-                      {statusLabels.get(status) ?? (status ? status.replaceAll('_', ' ') : 'Chưa cập nhật')}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        title={paymentLookupErrors[order.id]}
+                        className={`inline-flex w-fit items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold ring-1 ring-inset ${
+                          paymentLookupErrors[order.id] && !payment && !order.paymentMethod
+                            ? 'bg-amber-50 text-amber-800 ring-amber-200'
+                            : 'bg-blue-50 text-blue-700 ring-blue-200'
+                        }`}
+                      >
+                        <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
+                        {paymentMethodText}
+                      </span>
+                      {paymentStatus !== undefined && paymentStatus !== null && (
+                        <span className={`w-fit rounded-full px-3 py-1.5 text-xs font-semibold ring-1 ring-inset ${paymentStatusStyles[String(paymentStatus).trim().toUpperCase()] ?? 'bg-slate-100 text-slate-700 ring-slate-200'}`}>
+                          {paymentStatusLabel(paymentStatus)}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <div className="divide-y divide-slate-100 px-5">
@@ -227,6 +304,45 @@ export function MyOrdersPage() {
                     )}
                     {items.length > 3 && <p className="pb-3 text-xs text-slate-500">và {items.length - 3} sản phẩm khác</p>}
                   </div>
+
+                  {isPendingPayment && (
+                    <div className="border-t border-amber-100 bg-amber-50/70 px-5 py-4">
+                      <p aria-live="off" className="flex items-center gap-2 text-sm font-semibold text-amber-800">
+                        <Clock3 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        Vui lòng thanh toán trong {formatPaymentCountdown(paymentSeconds)}
+                      </p>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={pendingActionOrderId !== null}
+                          onClick={() => void initiateOrderPayment(order.id, 'VNPAY')}
+                          className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 text-sm font-bold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          {pendingActionOrderId === order.id && <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                          Thanh toán ngay (VNPAY)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={pendingActionOrderId !== null}
+                          onClick={() => void initiateOrderPayment(order.id, 'COD')}
+                          className="min-h-10 rounded-xl border border-blue-200 bg-white px-4 text-sm font-bold text-blue-700 transition hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          Đổi sang COD
+                        </button>
+                        <button
+                          type="button"
+                          disabled={pendingActionOrderId !== null}
+                          onClick={() => void cancelPendingOrder(order.id)}
+                          className="min-h-10 rounded-xl border border-red-200 bg-white px-4 text-sm font-bold text-red-700 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          Hủy đơn
+                        </button>
+                      </div>
+                      {pendingActionErrors[order.id] && (
+                        <p role="alert" className="mt-3 text-sm text-red-700">{pendingActionErrors[order.id]}</p>
+                      )}
+                    </div>
+                  )}
 
                   <div className="flex flex-col gap-3 border-t border-slate-100 bg-slate-50/70 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
                     <p className="text-sm text-slate-600">

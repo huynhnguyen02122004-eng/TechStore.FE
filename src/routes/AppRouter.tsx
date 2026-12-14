@@ -4,19 +4,22 @@ import { AdminLayout } from '../shared/layouts/AdminLayout';
 import { adminRoutes } from './adminRoutes';
 import { clientRoutes } from './clientRoutes';
 import { publicRoutes } from './publicRoutes';
+import { AuthSessionBoundary } from '../shared/auth/AuthSessionBoundary';
 
 export function AppRouter() {
   return (
     <BrowserRouter>
-      <Routes>
-        <Route element={<StorefrontLayout />}>
-          {publicRoutes}
-          {clientRoutes}
-        </Route>
-        <Route element={<AdminLayout />}>
-          {adminRoutes}
-        </Route>
-      </Routes>
+      <AuthSessionBoundary>
+        <Routes>
+          <Route element={<StorefrontLayout />}>
+            {publicRoutes}
+            {clientRoutes}
+          </Route>
+          <Route element={<AdminLayout />}>
+            {adminRoutes}
+          </Route>
+        </Routes>
+      </AuthSessionBoundary>
     </BrowserRouter>
   );
 }

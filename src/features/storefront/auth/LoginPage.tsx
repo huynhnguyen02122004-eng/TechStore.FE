@@ -1,20 +1,14 @@
+import { LoginForm } from './components/LoginForm';
+import { LoginShowcase } from './components/LoginShowcase';
+import { validateLoginForm } from './authValidation';
+import { getAuthErrorResponse } from './authErrors';
 import { useState, type FC, type ChangeEvent, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import {
-  Eye,
-  EyeOff,
-  ShieldCheck,
-  Zap,
-  Lock,
-  Mail,
-  AlertCircle,
-  ArrowRight,
-  Sparkles,
-  Smartphone,
-  Headphones,
-} from 'lucide-react';
-import { authService, saveAuthSession, type LoginRequest } from '../../../services/authService';
-import { addOrIncrementAccountCartItem, getAccountCart, type CartResponse } from '../../../services/cartService';
+import { AlertCircle, ArrowRight } from 'lucide-react';
+import { authService } from '../../../shared/api/endpoints/authApi';
+import { saveAuthSession } from '../../../shared/auth/authSession';
+import type { LoginRequest } from '../../../shared/api/dto/auth.dto';
+import { addOrIncrementAccountCartItem, getAccountCart, type CartResponse } from '../cart';
 
 export const LoginPage: FC = () => {
   const navigate = useNavigate();
@@ -40,21 +34,7 @@ export const LoginPage: FC = () => {
   const [isLoading, setIsLoading] = useState(false);
 
   const validateForm = (): boolean => {
-    const newErrors: Partial<Record<keyof LoginRequest, string>> = {};
-
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!formData.email.trim()) {
-      newErrors.email = 'Vui lòng nhập địa chỉ email';
-    } else if (!emailRegex.test(formData.email)) {
-      newErrors.email = 'Định dạng email không hợp lệ';
-    }
-
-    if (!formData.password) {
-      newErrors.password = 'Vui lòng nhập mật khẩu';
-    } else if (formData.password.length < 6) {
-      newErrors.password = 'Mật khẩu phải có tối thiểu 6 ký tự';
-    }
-
+    const newErrors = validateLoginForm(formData);
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
@@ -97,9 +77,10 @@ export const LoginPage: FC = () => {
         replace: true,
         state: addVariantId ? { accountCartItemAdded: true } : undefined,
       });
-    } catch (error: any) {
-      if (error.response) {
-        const { status, data } = error.response;
+    } catch (error: unknown) {
+      const response = getAuthErrorResponse(error);
+      if (response) {
+        const { status, data } = response;
         if (status === 401) {
           setServerError('Email hoặc mật khẩu không chính xác. Vui lòng thử lại.');
         } else if (status === 404) {
@@ -127,84 +108,7 @@ export const LoginPage: FC = () => {
 
       <div className="max-w-5xl w-full bg-slate-900/90 backdrop-blur-2xl rounded-3xl shadow-[0_25px_60px_-15px_rgba(0,0,0,0.7)] overflow-hidden grid grid-cols-1 lg:grid-cols-12 border border-slate-800 relative z-10">
         {/* Left Column: TechStore Brand Showcase */}
-        <div className="hidden lg:flex lg:col-span-5 bg-gradient-to-br from-blue-900/90 via-slate-900/95 to-indigo-950 p-10 text-white flex-col justify-between relative overflow-hidden border-r border-slate-800/80">
-          {/* Subtle Radial Glow inside column */}
-          <div className="absolute -top-24 -left-24 w-80 h-80 bg-blue-500/20 rounded-full blur-3xl pointer-events-none"></div>
-          <div className="absolute -bottom-24 -right-24 w-80 h-80 bg-indigo-500/20 rounded-full blur-3xl pointer-events-none"></div>
-
-          {/* Top Brand Logo */}
-          <div className="relative z-10">
-            <Link to="/" className="inline-flex items-center gap-3 group">
-              <img src="/techstore-mark.svg" alt="" className="h-12 w-12 drop-shadow-lg transition-transform duration-300 group-hover:scale-105" />
-              <div className="flex flex-col">
-                <span className="text-xl font-extrabold tracking-tight bg-gradient-to-r from-white via-blue-100 to-blue-300 bg-clip-text text-transparent">
-                  TechStore
-                </span>
-                <span className="text-[10px] uppercase tracking-widest text-blue-300/80 font-semibold">
-                  Official Electronics
-                </span>
-              </div>
-            </Link>
-
-            <div className="mt-12 space-y-3">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/15 border border-blue-400/30 text-blue-300 text-xs font-medium">
-                <Sparkles className="w-3.5 h-3.5" />
-                Chào mừng bạn trở lại!
-              </div>
-              <h2 className="text-3xl font-extrabold leading-tight text-white tracking-tight">
-                Không gian mua sắm công nghệ đẳng cấp
-              </h2>
-              <p className="text-slate-300/80 text-sm leading-relaxed">
-                Đăng nhập để theo dõi đơn hàng thời gian thực, lưu sản phẩm yêu thích và nhận thông báo ưu đãi độc quyền.
-              </p>
-            </div>
-          </div>
-
-          {/* Middle Interactive Mini Cards */}
-          <div className="relative z-10 my-8 space-y-3">
-            <div className="p-3.5 rounded-2xl bg-slate-800/60 backdrop-blur-md border border-slate-700/60 flex items-center justify-between hover:bg-slate-800/80 transition-all duration-300 group">
-              <div className="flex items-center gap-3">
-                <div className="p-2 rounded-xl bg-blue-500/20 text-blue-400 group-hover:scale-110 transition-transform">
-                  <Smartphone className="w-5 h-5" />
-                </div>
-                <div>
-                  <p className="text-xs font-semibold text-white">iPhone 16 Pro Max</p>
-                  <p className="text-[11px] text-slate-400">Đang có sẵn hàng tại kho</p>
-                </div>
-              </div>
-              <span className="text-xs font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md border border-emerald-500/20">
-                -15%
-              </span>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-slate-800/60 backdrop-blur-md border border-slate-700/60 flex items-center justify-between hover:bg-slate-800/80 transition-all duration-300 group">
-              <div className="flex items-center gap-3">
-                <div className="p-2 rounded-xl bg-indigo-500/20 text-indigo-400 group-hover:scale-110 transition-transform">
-                  <Headphones className="w-5 h-5" />
-                </div>
-                <div>
-                  <p className="text-xs font-semibold text-white">Sony WH-1000XM5</p>
-                  <p className="text-[11px] text-slate-400">Chống ồn chủ động đỉnh cao</p>
-                </div>
-              </div>
-              <span className="text-xs font-bold text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded-md border border-blue-500/20">
-                Freeship
-              </span>
-            </div>
-          </div>
-
-          {/* Bottom Trust Indicators */}
-          <div className="relative z-10 pt-6 border-t border-slate-800/80 space-y-3 text-xs text-slate-300">
-            <div className="flex items-center gap-2.5">
-              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>Bảo hành chính hãng 1 đổi 1 trong 30 ngày</span>
-            </div>
-            <div className="flex items-center gap-2.5">
-              <Zap className="w-4 h-4 text-amber-400 shrink-0" />
-              <span>Giao hàng hỏa tốc trong 2 giờ nội thành</span>
-            </div>
-          </div>
-        </div>
+        <LoginShowcase />
 
         {/* Right Column: Authentication Form */}
         <div className="lg:col-span-7 p-6 sm:p-10 lg:p-12 flex flex-col justify-center bg-slate-900/60">
@@ -294,139 +198,17 @@ export const LoginPage: FC = () => {
           )}
 
           {/* Form */}
-          <form onSubmit={handleSubmit} className="space-y-4" noValidate>
-            {/* Email Field */}
-            <div>
-              <label
-                htmlFor="login-email"
-                className="block text-xs font-semibold uppercase tracking-wider text-slate-300 mb-1.5"
-              >
-                Địa chỉ email <span className="text-red-400">*</span>
-              </label>
-              <div className="relative">
-                <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-500">
-                  <Mail className="w-4 h-4" />
-                </span>
-                <input
-                  id="login-email"
-                  type="email"
-                  name="email"
-                  autoComplete="email"
-                  value={formData.email}
-                  onChange={handleChange}
-                  placeholder="name@example.com"
-                  className={`w-full pl-10 pr-4 py-3 rounded-xl border text-sm text-white placeholder-slate-500 transition-all focus:outline-none focus:ring-2 ${
-                    errors.email
-                      ? 'border-red-500/80 bg-red-950/20 focus:ring-red-500/30'
-                      : 'border-slate-800 bg-slate-800/50 hover:bg-slate-800/80 focus:border-blue-500 focus:ring-blue-500/20'
-                  }`}
-                />
-              </div>
-              {errors.email && <p className="mt-1 text-xs text-red-400 font-medium">{errors.email}</p>}
-            </div>
-
-            {/* Password Field */}
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label
-                  htmlFor="login-password"
-                  className="block text-xs font-semibold uppercase tracking-wider text-slate-300"
-                >
-                  Mật khẩu <span className="text-red-400">*</span>
-                </label>
-                <a
-                  href="#forgot"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    alert('Tính năng khôi phục mật khẩu đang được tích hợp qua email.');
-                  }}
-                  className="text-xs text-blue-400 hover:text-blue-300 transition hover:underline"
-                >
-                  Quên mật khẩu?
-                </a>
-              </div>
-              <div className="relative">
-                <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-500">
-                  <Lock className="w-4 h-4" />
-                </span>
-                <input
-                  id="login-password"
-                  type={showPassword ? 'text' : 'password'}
-                  name="password"
-                  autoComplete="current-password"
-                  value={formData.password}
-                  onChange={handleChange}
-                  placeholder="••••••••"
-                  className={`w-full pl-10 pr-11 py-3 rounded-xl border text-sm text-white placeholder-slate-500 transition-all focus:outline-none focus:ring-2 ${
-                    errors.password
-                      ? 'border-red-500/80 bg-red-950/20 focus:ring-red-500/30'
-                      : 'border-slate-800 bg-slate-800/50 hover:bg-slate-800/80 focus:border-blue-500 focus:ring-blue-500/20'
-                  }`}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-300 transition focus:outline-none"
-                  aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-              {errors.password && <p className="mt-1 text-xs text-red-400 font-medium">{errors.password}</p>}
-            </div>
-
-            {/* Remember Me Checkbox */}
-            <div className="flex items-center gap-2 pt-1">
-              <input
-                id="rememberMe"
-                type="checkbox"
-                checked={rememberMe}
-                onChange={(e) => setRememberMe(e.target.checked)}
-                className="w-4 h-4 rounded border-slate-700 bg-slate-800 text-blue-600 focus:ring-blue-500/30 focus:ring-offset-0 cursor-pointer"
-              />
-              <label htmlFor="rememberMe" className="text-xs text-slate-300 cursor-pointer select-none">
-                Ghi nhớ đăng nhập trên thiết bị này
-              </label>
-            </div>
-
-            {/* Submit Button */}
-            <button
-              type="submit"
-              disabled={isLoading}
-              className="w-full mt-3 py-3.5 px-4 bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 hover:from-blue-500 hover:via-indigo-500 hover:to-violet-500 disabled:opacity-60 text-white font-semibold rounded-xl text-sm shadow-lg shadow-blue-500/20 hover:shadow-blue-500/30 transition-all duration-200 active:scale-[0.99] cursor-pointer flex items-center justify-center gap-2"
-            >
-              {isLoading ? (
-                <>
-                  <svg
-                    className="animate-spin -ml-1 mr-2 h-4 w-4 text-white"
-                    xmlns="http://www.w3.org/2000/svg"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                  >
-                    <circle
-                      className="opacity-25"
-                      cx="12"
-                      cy="12"
-                      r="10"
-                      stroke="currentColor"
-                      strokeWidth="4"
-                    ></circle>
-                    <path
-                      className="opacity-75"
-                      fill="currentColor"
-                      d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                    ></path>
-                  </svg>
-                  <span>Đang đăng nhập...</span>
-                </>
-              ) : (
-                <>
-                  <span>Đăng nhập ngay</span>
-                  <ArrowRight className="w-4 h-4" />
-                </>
-              )}
-            </button>
-          </form>
+          <LoginForm
+          handleSubmit={handleSubmit}
+          formData={formData}
+          handleChange={handleChange}
+          errors={errors}
+          showPassword={showPassword}
+          setShowPassword={setShowPassword}
+          rememberMe={rememberMe}
+          setRememberMe={setRememberMe}
+          isLoading={isLoading}
+        />
 
           {/* Bottom Switcher */}
           <div className="mt-8 text-center text-xs text-slate-400">

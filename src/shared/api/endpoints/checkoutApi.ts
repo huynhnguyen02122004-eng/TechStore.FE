@@ -5,9 +5,15 @@ import type {
   LocationOption,
   NewShippingAddress,
   OrderDetailsResponse,
+  OrderListQuery,
+  PaymentDetailResponse,
+  PagedShipmentResponse,
+  PaymentOrderResponse,
   PaymentMethod,
   PaymentInitiationResponse,
-  PaymentOrderResponse,
+  CreateShipmentRequest,
+  UpdateShipmentStatusRequest,
+  ShipmentQuery,
   ShipmentDetailsResponse,
   ShippingFeeRequest,
   ShippingFeeResponse,
@@ -22,9 +28,19 @@ export type {
   LocationOption,
   NewShippingAddress,
   OrderDetailsResponse,
+  OrderListQuery,
   OrderItemResponse,
+  PagedShipmentResponse,
   PaymentInitiationResponse,
+  PaymentDetailResponse,
+  PaymentEventResponse,
   PaymentOrderResponse,
+  CreateShipmentRequest,
+  ShipmentProvider,
+  ShipmentRequiredNote,
+  ShipmentStatus,
+  UpdateShipmentStatusRequest,
+  ShipmentQuery,
   ShipmentDetailsResponse,
   ShipmentStatusHistoryResponse,
   ShippingFeeAddressRequest,
@@ -60,8 +76,9 @@ const fromAddressResponse = ({ receiverName, receiverPhone, addressLine, ...addr
   streetAddress: addressLine,
 });
 
-const withToken = (token: string) => ({
+const withToken = (token: string, signal?: AbortSignal) => ({
   headers: { Authorization: `Bearer ${token}` },
+  ...(signal ? { signal } : {}),
 });
 
 const paymentMethodCodes: Record<PaymentMethod, 1 | 2> = { COD: 1, VNPAY: 2 };
@@ -73,6 +90,7 @@ const isShipmentDetailsResponse = (value: object): value is ShipmentDetailsRespo
   'status' in value ||
   'expectedDeliveryDate' in value ||
   'estimatedDeliveryDate' in value ||
+  'estimatedDeliveryAt' in value ||
   'expectedDeliveryAt' in value ||
   'statusHistories' in value;
 
@@ -87,6 +105,14 @@ const normalizeShipmentResponse = (data: ShipmentResponseData): ShipmentDetailsR
   if ('shipment' in data) return data.shipment ?? null;
   if (isShipmentDetailsResponse(data)) return data;
   throw new Error('Dữ liệu vận chuyển từ API không hợp lệ.');
+};
+
+const normalizeShipmentListResponse = (data: ShipmentResponseData): ShipmentDetailsResponse[] => {
+  if (Array.isArray(data)) return data;
+  if ('items' in data) return data.items ?? [];
+  if ('shipment' in data) return data.shipment ? [data.shipment] : [];
+  if (isShipmentDetailsResponse(data)) return [data];
+  throw new Error('Dữ liệu danh sách vận đơn từ API không hợp lệ.');
 };
 
 const unwrapList = <T,>(data: T[] | { items?: T[] }): T[] =>
@@ -133,21 +159,24 @@ const normalizeOrderDetails = (data: ApiOrderDetailsResponse): OrderDetailsRespo
     ...data,
     id,
     subtotal: data.subtotal ?? data.subTotal,
+    discount: data.discount ?? data.discountTotal,
     shippingAddress,
     items: data.items?.map((item) => ({
       ...item,
-      id: item.id ?? item.variantId,
-      productName: item.productName ?? item.name,
+      id: item.id,
+      sku: item.sku ?? item.skuSnapshot,
+      productName: item.productName ?? item.productNameSnapshot ?? item.name,
+      variantName: item.variantName ?? item.variantNameSnapshot,
       lineTotal: item.lineTotal ?? item.totalPrice,
     })),
   };
 };
 
 export const checkoutService = {
-  getAddresses: async (token: string): Promise<ShippingAddress[]> => {
+  getAddresses: async (token: string, signal?: AbortSignal): Promise<ShippingAddress[]> => {
     const response = await axiosInstance.get<ApiAddress[] | { items?: ApiAddress[] }>(
       '/addresses',
-      withToken(token),
+      withToken(token, signal),
     );
     return unwrapList(response.data).map(fromAddressResponse);
   },
@@ -175,11 +204,15 @@ export const checkoutService = {
     return response.data;
   },
 
-  calculateShippingFee: async (token: string, data: ShippingFeeRequest): Promise<ShippingFeeResponse> => {
+  calculateShippingFee: async (
+    token: string,
+    data: ShippingFeeRequest,
+    signal?: AbortSignal,
+  ): Promise<ShippingFeeResponse> => {
     const response = await axiosInstance.post<ShippingFeeResponse>(
       '/orders/shipping-fee',
       data,
-      withToken(token),
+      withToken(token, signal),
     );
     return response.data;
   },
@@ -193,12 +226,16 @@ export const checkoutService = {
     return response.data;
   },
 
-  getPaymentByOrderId: async (token: string, orderId: string): Promise<PaymentOrderResponse> => {
-    const response = await axiosInstance.get<PaymentOrderResponse>(
+  getPaymentByOrderId: async (
+    token: string,
+    orderId: string,
+    signal?: AbortSignal,
+  ): Promise<PaymentOrderResponse[]> => {
+    const response = await axiosInstance.get<PaymentOrderResponse | PaymentOrderResponse[]>(
       `/payments/order/${encodeURIComponent(orderId)}`,
-      withToken(token),
+      withToken(token, signal),
     );
-    return response.data;
+    return Array.isArray(response.data) ? response.data : [response.data];
   },
 
   getOrderById: async (token: string, orderId: string): Promise<OrderDetailsResponse> => {
@@ -209,10 +246,10 @@ export const checkoutService = {
     return normalizeOrderDetails(response.data);
   },
 
-  cancelOrder: async (token: string, orderId: string, reason: string): Promise<void> => {
+  cancelOrder: async (token: string, orderId: string, cancelReason: string): Promise<void> => {
     await axiosInstance.post(
       `/orders/${encodeURIComponent(orderId)}/cancel`,
-      { reason },
+      { cancelReason },
       withToken(token),
     );
   },
@@ -225,6 +262,24 @@ export const checkoutService = {
     return normalizeShipmentResponse(response.data);
   },
 
+  getShipmentsByOrderId: async (token: string, orderId: string): Promise<ShipmentDetailsResponse[]> => {
+    const response = await axiosInstance.get<ShipmentResponseData>(
+      `/shipments/order/${encodeURIComponent(orderId)}`,
+      withToken(token),
+    );
+    return normalizeShipmentListResponse(response.data);
+  },
+
+  getShipmentById: async (token: string, shipmentId: string): Promise<ShipmentDetailsResponse> => {
+    const response = await axiosInstance.get<ShipmentResponseData>(
+      `/shipments/${encodeURIComponent(shipmentId)}`,
+      withToken(token),
+    );
+    const shipment = normalizeShipmentResponse(response.data);
+    if (!shipment) throw new Error('API không trả về thông tin vận đơn.');
+    return shipment;
+  },
+
   getShipmentByTrackingCode: async (trackingCode: string): Promise<ShipmentDetailsResponse | null> => {
     const response = await axiosInstance.get<ShipmentResponseData>(
       `/shipments/tracking/${encodeURIComponent(trackingCode)}`,
@@ -232,12 +287,46 @@ export const checkoutService = {
     return normalizeShipmentResponse(response.data);
   },
 
-  getMyOrders: async (token: string, status?: string): Promise<OrderDetailsResponse[]> => {
+  getAdminShipments: async (token: string, query: ShipmentQuery): Promise<PagedShipmentResponse> => {
+    const response = await axiosInstance.get<PagedShipmentResponse>('/shipments', {
+      ...withToken(token),
+      params: {
+        pageNumber: query.pageNumber,
+        pageSize: query.pageSize,
+        searchTerm: query.searchTerm || undefined,
+        sortBy: query.sortBy || undefined,
+        isDescending: query.isDescending ?? false,
+        status: query.status || undefined,
+      },
+    });
+    if (!Array.isArray(response.data.items)) {
+      throw new Error('Dữ liệu danh sách vận đơn từ API không hợp lệ.');
+    }
+    const pageNumber = response.data.pageNumber ?? query.pageNumber;
+    const pageSize = response.data.pageSize ?? query.pageSize;
+    const totalCount = response.data.totalCount ?? response.data.items.length;
+    const totalPages = response.data.totalPages ?? Math.ceil(totalCount / pageSize);
+    return {
+      ...response.data,
+      pageNumber,
+      pageSize,
+      totalCount,
+      totalPages,
+      hasPreviousPage: response.data.hasPreviousPage ?? pageNumber > 1,
+      hasNextPage: response.data.hasNextPage ?? pageNumber < totalPages,
+    };
+  },
+
+  getMyOrders: async (token: string, status?: string, query: OrderListQuery = {}): Promise<OrderDetailsResponse[]> => {
     const response = await axiosInstance.get<
       ApiOrderDetailsResponse[] | { items?: ApiOrderDetailsResponse[]; orders?: ApiOrderDetailsResponse[] }
     >('/orders/my-orders', {
       ...withToken(token),
-      params: status ? { status } : undefined,
+      params: {
+        status: status || undefined,
+        sortBy: query.sortBy ?? 'createdat',
+        isDescending: query.isDescending ?? true,
+      },
     });
     const data = response.data;
     if (Array.isArray(data)) return data.map(normalizeOrderDetails);
@@ -246,12 +335,21 @@ export const checkoutService = {
     throw new Error('Dữ liệu danh sách đơn hàng từ API không hợp lệ.');
   },
 
-  getAllOrders: async (token: string, status?: string): Promise<OrderDetailsResponse[]> => {
+  getAllOrders: async (
+    token: string,
+    status?: string,
+    query: OrderListQuery = {},
+    signal?: AbortSignal,
+  ): Promise<OrderDetailsResponse[]> => {
     const response = await axiosInstance.get<
       ApiOrderDetailsResponse[] | { items?: ApiOrderDetailsResponse[]; orders?: ApiOrderDetailsResponse[] }
     >('/orders', {
-      ...withToken(token),
-      params: status ? { status } : undefined,
+      ...withToken(token, signal),
+      params: {
+        status: status || undefined,
+        sortBy: query.sortBy ?? 'createdat',
+        isDescending: query.isDescending ?? true,
+      },
     });
     const data = response.data;
     if (Array.isArray(data)) return data.map(normalizeOrderDetails);
@@ -260,58 +358,47 @@ export const checkoutService = {
     throw new Error('Dữ liệu danh sách đơn hàng từ API không hợp lệ.');
   },
 
-  updateOrderStatus: async (token: string, orderId: string, status: string): Promise<void> => {
-    await axiosInstance.put(
+  updateOrderStatus: async (
+    token: string,
+    orderId: string,
+    status: string,
+    note?: string,
+  ): Promise<OrderDetailsResponse> => {
+    const response = await axiosInstance.patch<ApiOrderDetailsResponse>(
       `/orders/${encodeURIComponent(orderId)}/status`,
-      { status },
+      { status, note: note?.trim() || undefined },
       withToken(token),
     );
+    return normalizeOrderDetails(response.data);
   },
 
-  getPaymentById: async (token: string, paymentId: string): Promise<PaymentOrderResponse> => {
-    const response = await axiosInstance.get<PaymentOrderResponse>(
+  getPaymentById: async (
+    token: string,
+    paymentId: string,
+    signal?: AbortSignal,
+  ): Promise<PaymentDetailResponse> => {
+    const response = await axiosInstance.get<PaymentDetailResponse>(
       `/payments/${encodeURIComponent(paymentId)}`,
+      withToken(token, signal),
+    );
+    if (!response.data?.payment || !Array.isArray(response.data.events)) {
+      throw new Error('Dữ liệu chi tiết thanh toán từ API không hợp lệ.');
+    }
+    return response.data;
+  },
+
+  confirmCodPayment: async (token: string, paymentId: string, note?: string): Promise<PaymentOrderResponse> => {
+    const response = await axiosInstance.post<PaymentOrderResponse>(
+      `/payments/${encodeURIComponent(paymentId)}/cod/confirm-collected`,
+      note?.trim() ? { note: note.trim() } : {},
       withToken(token),
     );
     return response.data;
   },
 
-  confirmCodPayment: async (token: string, paymentId: string): Promise<void> => {
-    await axiosInstance.post(
-      `/payments/${encodeURIComponent(paymentId)}/cod/confirm`,
-      {},
-      withToken(token),
-    );
-  },
-
-  getAdminPayments: async (token: string): Promise<PaymentOrderResponse[]> => {
-    const orders = await checkoutService.getAllOrders(token);
-    const payments = await Promise.allSettled(
-      orders.map((order) => checkoutService.getPaymentByOrderId(token, order.id)),
-    );
-    return payments.flatMap((result, index) => {
-      if (result.status === 'rejected') return [];
-      const order = orders[index];
-      const payment = result.value;
-      return [{
-        ...payment,
-        id: payment.paymentReference ?? payment.id ?? `PAY-${order.id}`,
-        orderId: order.id,
-        orderCode: order.orderCode,
-        customerName: order.customerName ??
-          (typeof order.shippingAddress === 'object' ? order.shippingAddress.recipientName : undefined),
-        amount: order.grandTotal,
-        grandTotal: order.grandTotal,
-        paymentMethod: order.paymentMethod,
-        createdAt: order.createdAt,
-        status: payment.payment?.status ?? payment.status,
-      }];
-    });
-  },
-
   createShipment: async (
     token: string,
-    payload: { orderId: string; provider: string; trackingCode?: string; expectedDeliveryDate?: string },
+    payload: CreateShipmentRequest,
   ): Promise<ShipmentDetailsResponse> => {
     const response = await axiosInstance.post<ShipmentDetailsResponse>('/shipments', payload, withToken(token));
     return response.data;
@@ -320,19 +407,22 @@ export const checkoutService = {
   updateShipmentStatus: async (
     token: string,
     shipmentId: string,
-    status: string,
-  ): Promise<void> => {
-    await axiosInstance.put(
+    payload: UpdateShipmentStatusRequest,
+  ): Promise<ShipmentDetailsResponse> => {
+    const response = await axiosInstance.put<ShipmentResponseData>(
       `/shipments/${encodeURIComponent(shipmentId)}/status`,
-      { status },
+      payload,
       withToken(token),
     );
+    const shipment = normalizeShipmentResponse(response.data);
+    if (!shipment) throw new Error('API không trả về thông tin vận đơn sau khi cập nhật.');
+    return shipment;
   },
 
   cancelShipment: async (token: string, shipmentId: string): Promise<void> => {
     await axiosInstance.post(
       `/shipments/${encodeURIComponent(shipmentId)}/cancel`,
-      {},
+      undefined,
       withToken(token),
     );
   },
@@ -367,16 +457,16 @@ const normalizeLocationOptions = (data: unknown): LocationOption[] => {
 };
 
 export const locationService = {
-  getProvinces: async (): Promise<LocationOption[]> => {
-    const response = await axiosInstance.get<unknown>('/locations/provinces');
+  getProvinces: async (signal?: AbortSignal): Promise<LocationOption[]> => {
+    const response = await axiosInstance.get<unknown>('/locations/provinces', { signal });
     return normalizeLocationOptions(response.data);
   },
-  getDistricts: async (provinceId: string): Promise<LocationOption[]> => {
-    const response = await axiosInstance.get<unknown>('/locations/districts', { params: { provinceId } });
+  getDistricts: async (provinceId: string, signal?: AbortSignal): Promise<LocationOption[]> => {
+    const response = await axiosInstance.get<unknown>('/locations/districts', { params: { provinceId }, signal });
     return normalizeLocationOptions(response.data);
   },
-  getWards: async (districtId: string): Promise<LocationOption[]> => {
-    const response = await axiosInstance.get<unknown>('/locations/wards', { params: { districtId } });
+  getWards: async (districtId: string, signal?: AbortSignal): Promise<LocationOption[]> => {
+    const response = await axiosInstance.get<unknown>('/locations/wards', { params: { districtId }, signal });
     return normalizeLocationOptions(response.data);
   },
 };

@@ -1,32 +1,24 @@
-# React + TypeScript + Vite
+# TechStore.FE
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Frontend React + TypeScript + Vite cho TechStore, gồm storefront và trang quản trị.
 
-Currently, two official plugins are available:
+## Chạy local
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Yêu cầu Node.js 24+ và backend TechStore đang chạy. Cài dependency theo lockfile bằng `npm ci`, sau đó chạy `npm run dev`.
 
-## React Compiler
+Backend mặc định: `http://localhost:5091`; Swagger: `http://localhost:5091/swagger/index.html`. Vite proxy `/api/v1`, `/hubs/chat` và `/hubs/notifications` đến backend này. `VITE_API_BASE_URL` cho phép đổi API base; không đặt credential hoặc secret vào biến môi trường frontend.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Kiểm tra
 
-## Expanding the Oxlint configuration
+- `npm run build`: typecheck và production bundle.
+- `npm run lint`: Oxlint cho `src`, `tests` và `vite.config.ts`; các warning có sẵn được theo dõi trong tài liệu tiến độ.
+- `npm test`: Node test runner, gồm auth/session/cache, đơn hàng, phí giao hàng, realtime merge và các quy tắc sản phẩm/nhập kho/trả hàng.
+- `npm run preview`: xem bản build local, không thay thế cấu hình API/proxy của môi trường triển khai.
 
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
+## Tài liệu
 
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
-```
+- [Kiến trúc source](src/README.md)
+- [Tiến độ clean code và phần còn vướng](docs/clean-code-progress.md)
+- [Kết quả rà soát và giới hạn nghiệm thu](docs/source-review.md)
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+Production cần cấu hình API/SignalR, HTTPS/CORS/cookie và SPA fallback tại hosting. Vite dev proxy không được đóng gói trong bản production.

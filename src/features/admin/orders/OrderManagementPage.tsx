@@ -1,98 +1,60 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import axios from 'axios';
+import { OrderShipmentsPanel } from './components/OrderShipmentsPanel';
+import { OrderPaymentsPanel } from './components/OrderPaymentsPanel';
+import { OrderTotalsPanel } from './components/OrderTotalsPanel';
+import { OrderHistoryPanel } from './components/OrderHistoryPanel';
+import { OrderItemsPanel } from './components/OrderItemsPanel';
+import { useOrderStatusForm } from './hooks/useOrderStatusForm';
+import { useOrderCancellation } from './hooks/useOrderCancellation';
+import { useAdminOrderDetail } from './hooks/useAdminOrderDetail';
+import { OrderStatusDialog } from './components/OrderStatusDialog';
+import { OrderCancelDialog } from './components/OrderCancelDialog';
+import { useOrderPaymentLog } from './hooks/useOrderPaymentLog';
+import { OrderPaymentLogDialog } from './components/OrderPaymentLogDialog';
+import {
+  PAGE_SIZE,
+  statusOptions,
+  normalizeOrderStatus,
+  statusLabel,
+  canCancelOrder,
+  isPaymentPaid,
+  isPaymentPending,
+  isCodPayment,
+  formatCurrency,
+  formatDate,
+  getApiError,
+  customerName,
+  addressText,
+} from './orderHelpers';
+import { getCurrentAccessToken } from '../../../shared/auth/authSession';
+import { useStaffAccess } from '../../../shared/auth/useStaffAccess';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle,
   CalendarDays,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
-  CreditCard,
   Eye,
+  MapPin,
   RefreshCw,
   Search,
   Truck,
+  UserRound,
   X,
 } from 'lucide-react';
 import {
   checkoutService,
   type OrderDetailsResponse,
-  type ShippingAddress,
-} from '../../../services/checkoutService';
-import { demoOrderService } from '../../../services/demoOrderService';
-import { shouldUseDemoServices } from '../../../shared/api/serviceMode';
-
-const PAGE_SIZE = 10;
-
-const statusOptions = [
-  { value: '', label: 'Tất cả trạng thái' },
-  { value: 'PENDING_PAYMENT', label: 'Chờ thanh toán' },
-  { value: 'CONFIRMED', label: 'Đã xác nhận' },
-  { value: 'PACKING', label: 'Đang chuẩn bị' },
-  { value: 'READY_TO_SHIP', label: 'Chờ giao hàng' },
-  { value: 'SHIPPED', label: 'Đang giao' },
-  { value: 'DELIVERED', label: 'Đã giao' },
-  { value: 'CANCELLED', label: 'Đã hủy' },
-];
-
-const statusStyles: Record<string, string> = {
-  PENDING_PAYMENT: 'bg-amber-50 text-amber-700',
-  CONFIRMED: 'bg-blue-50 text-blue-700',
-  PACKING: 'bg-indigo-50 text-indigo-700',
-  READY_TO_SHIP: 'bg-violet-50 text-violet-700',
-  SHIPPED: 'bg-cyan-50 text-cyan-700',
-  DELIVERED: 'bg-emerald-50 text-emerald-700',
-  CANCELLED: 'bg-red-50 text-red-700',
-};
-
-const statusLabel = (status?: string) =>
-  statusOptions.find((item) => item.value === status?.toUpperCase())?.label ??
-  status?.replaceAll('_', ' ') ??
-  'Chưa cập nhật';
-
-const formatCurrency = (value?: number) =>
-  value === undefined
-    ? '—'
-    : new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND', maximumFractionDigits: 0 }).format(value);
-
-const formatDate = (value?: string) => {
-  if (!value) return '—';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? '—'
-    : new Intl.DateTimeFormat('vi-VN', { dateStyle: 'medium', timeStyle: 'short' }).format(date);
-};
-
-const getApiError = (error: unknown) => {
-  if (axios.isAxiosError<{ detail?: string; message?: string }>(error)) {
-    return error.response?.data?.detail ||
-      error.response?.data?.message ||
-      'Yêu cầu chưa hoàn tất. Vui lòng thử lại.';
-  }
-  return error instanceof Error ? error.message : 'Không thể kết nối đến máy chủ.';
-};
-
-const paymentLabel = (order: OrderDetailsResponse) => {
-  const payment = order.paymentMethod;
-  if (payment === 1 || payment === '1' || String(payment).toUpperCase() === 'COD') return 'Thanh toán khi nhận hàng';
-  if (payment === 2 || payment === '2' || String(payment).toUpperCase() === 'VNPAY') return 'VNPay';
-  return String(payment ?? '—');
-};
-
-const customerName = (order: OrderDetailsResponse) => {
-  if (order.customerName) return order.customerName;
-  if (typeof order.shippingAddress === 'object') return order.shippingAddress.recipientName;
-  return 'Khách hàng';
-};
-
-const addressText = (address?: ShippingAddress | string) => {
-  if (!address) return '—';
-  if (typeof address === 'string') return address;
-  return [address.streetAddress, address.ward, address.district, address.province].filter(Boolean).join(', ');
-};
+} from '../../../shared/api/endpoints/checkoutApi';
+import { retryWithRefreshedSession } from '../../../shared/auth/authenticatedRequest';
+import { getOrderStatusStyle } from '../../../shared/utils/statusMapper';
 
 export function OrderManagementPage() {
-  const token = localStorage.getItem('accessToken') || sessionStorage.getItem('accessToken') || '';
-  const isDemo = shouldUseDemoServices(token);
+  const { canManage } = useStaffAccess();
+  const token = getCurrentAccessToken() || '';
+  const { id: routeOrderId } = useParams();
+  const navigate = useNavigate();
   const [orders, setOrders] = useState<OrderDetailsResponse[]>([]);
   const [loadedKey, setLoadedKey] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -101,26 +63,46 @@ export function OrderManagementPage() {
   const [status, setStatus] = useState('');
   const [pageIndex, setPageIndex] = useState(1);
   const [detailTarget, setDetailTarget] = useState<OrderDetailsResponse | null>(null);
-  const [statusTarget, setStatusTarget] = useState<OrderDetailsResponse | null>(null);
-  const [nextStatus, setNextStatus] = useState('CONFIRMED');
-  const [isUpdating, setIsUpdating] = useState(false);
-  const [statusError, setStatusError] = useState<string | null>(null);
+  const {
+    isLoadingDetail, detailError, orderPayments, setOrderPayments, isLoadingOrderPayments,
+    setIsLoadingOrderPayments, orderPaymentsError, setOrderPaymentsError,
+    orderShipments, setOrderShipments, isLoadingOrderShipments, setIsLoadingOrderShipments,
+    orderShipmentsError, setOrderShipmentsError,
+  } = useAdminOrderDetail(token, detailTarget?.id, canManage, setDetailTarget);
+  const [isConfirmingCod, setIsConfirmingCod] = useState(false);
+  const [codError, setCodError] = useState<string | null>(null);
+  const { paymentLogTarget, setPaymentLogTarget, paymentLogError, isLoadingPaymentLog, openPaymentLog, closePaymentLog } = useOrderPaymentLog(token);
   const [reloadVersion, setReloadVersion] = useState(0);
-  const loadKey = `${isDemo ? 'demo' : 'account'}:${status}:${reloadVersion}`;
+  const reloadOrders = () => { setPageIndex(1); setReloadVersion((version) => version + 1); };
+  const {
+    statusTarget, setStatusTarget, nextStatus, setNextStatus, statusNote, setStatusNote,
+    isUpdating, statusError, getAllowedTransitions, openStatusForm, updateStatus,
+  } = useOrderStatusForm(token, canManage, orderPayments, (statusTarget, updatedOrder, nextStatus) => {
+      setOrders((current) =>
+        current.map((order) =>
+          order.id === statusTarget.id ? { ...order, ...updatedOrder, status: updatedOrder.status ?? nextStatus } : order,
+        ),
+      );
+      setDetailTarget((current) => current?.id === statusTarget.id
+        ? { ...current, ...updatedOrder, status: updatedOrder.status ?? nextStatus }
+        : current);
+  }, reloadOrders, setNotice);
+  const {
+    cancelTarget, setCancelTarget, cancelReason, setCancelReason, cancelError, setCancelError, isCancelling, cancelOrder,
+  } = useOrderCancellation(token, (cancelTarget, reason) => {
+      setOrders((current) => current.map((order) =>
+        order.id === cancelTarget.id ? { ...order, status: 'Cancelled', cancelReason: reason } : order,
+      ));
+      setDetailTarget((current) => current?.id === cancelTarget.id
+        ? { ...current, status: 'Cancelled', cancelReason: reason }
+        : current);
+  }, reloadOrders, setNotice);
+  const loadKey = `${status}:${reloadVersion}`;
   const isLoading = loadedKey !== loadKey;
 
   useEffect(() => {
     let active = true;
-    const request = isDemo
-      ? Promise.resolve().then(() =>
-          demoOrderService
-            .getAll()
-            .map((result) => result.order)
-            .filter((order) => !status || order.status?.toUpperCase() === status),
-        )
-      : checkoutService.getAllOrders(token, status || undefined);
-
-    request
+    retryWithRefreshedSession(token, (validToken) => checkoutService.getAllOrders(validToken, status || undefined))
       .then((data) => {
         if (!active) return;
         setOrders(data);
@@ -136,6 +118,72 @@ export function OrderManagementPage() {
       active = false;
     };
   }, [token, status, loadKey, reloadVersion]);
+
+  const detailStatusKey = normalizeOrderStatus(detailTarget?.status);
+  const pendingCodPayment = orderPayments.find((payment) => isCodPayment(payment) && isPaymentPending(payment));
+  const hasPaidPayment = orderPayments.some(isPaymentPaid);
+  const activeShipment = orderShipments.some(
+    (shipment) => !['DELIVERED', 'RETURNED', 'CANCELLED'].includes(normalizeOrderStatus(shipment.status)),
+  );
+  const canCreateShipment = Boolean(
+    detailTarget &&
+    ['CONFIRMED', 'PACKING', 'READYTOSHIP'].includes(detailStatusKey) &&
+    !isLoadingOrderShipments &&
+    !orderShipmentsError &&
+    !activeShipment,
+  );
+  const isPreparationStage = ['PENDINGPAYMENT', 'CONFIRMED', 'PACKING', 'READYTOSHIP'].includes(detailStatusKey);
+  const showAdminActions = canManage ? isPreparationStage || detailStatusKey === 'DELIVERED' : canCreateShipment || detailStatusKey === 'CONFIRMED';
+  const detailTransitions = detailTarget
+    ? getAllowedTransitions(detailTarget.status).filter((transition) =>
+        transition.value !== 'Completed' || (
+          detailStatusKey === 'DELIVERED' &&
+          hasPaidPayment &&
+          !pendingCodPayment &&
+          !isLoadingOrderPayments &&
+          !orderPaymentsError
+        ),
+      )
+    : [];
+  const showCodConfirmation = Boolean(
+    canManage && detailTarget &&
+    detailStatusKey === 'DELIVERED' &&
+    pendingCodPayment?.id &&
+    !isLoadingOrderPayments &&
+    !orderPaymentsError,
+  );
+  const showShipmentPanel = Boolean(
+    detailTarget &&
+    (orderShipments.length > 0 || orderShipmentsError || ['SHIPPED', 'DELIVERYFAILED', 'RETURNING', 'RETURNED'].includes(detailStatusKey)),
+  );
+
+  useEffect(() => {
+    if (!routeOrderId) return;
+    setOrderPayments([]);
+    setOrderPaymentsError(null);
+    setIsLoadingOrderPayments(true);
+    setOrderShipments([]);
+    setOrderShipmentsError(null);
+    setIsLoadingOrderShipments(true);
+    setDetailTarget({ id: routeOrderId });
+  }, [routeOrderId, setOrderPayments, setOrderPaymentsError, setIsLoadingOrderPayments, setOrderShipments, setOrderShipmentsError, setIsLoadingOrderShipments]);
+
+  const openOrderDetail = (order: OrderDetailsResponse) => {
+    setOrderPayments([]);
+    setOrderPaymentsError(null);
+    setIsLoadingOrderPayments(true);
+    setOrderShipments([]);
+    setOrderShipmentsError(null);
+    setIsLoadingOrderShipments(true);
+    setCodError(null);
+    setPaymentLogTarget(null);
+    setDetailTarget(order);
+  };
+
+  const closeOrderDetail = () => {
+    setDetailTarget(null);
+    if (routeOrderId) navigate('/admin/orders', { replace: true });
+  };
 
   const visibleOrders = useMemo(() => {
     const normalizedSearch = search.trim().toLocaleLowerCase();
@@ -159,35 +207,27 @@ export function OrderManagementPage() {
     setPageIndex(1);
   }, [search, status]);
 
-  const openStatusForm = (order: OrderDetailsResponse) => {
-    setStatusTarget(order);
-    setNextStatus(order.status?.toUpperCase() || 'CONFIRMED');
-    setStatusError(null);
-  };
-
-  const updateStatus = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!statusTarget) return;
-    setIsUpdating(true);
-    setStatusError(null);
+  const confirmCodCollected = async () => {
+    if (!detailTarget || !pendingCodPayment?.id) return;
+    const paymentId = pendingCodPayment.id;
+    if (!window.confirm(`Xác nhận đã thu tiền COD cho đơn ${detailTarget.orderCode ?? detailTarget.id}?`)) return;
+    setIsConfirmingCod(true);
+    setCodError(null);
     setNotice(null);
     try {
-      if (!isDemo) {
-        await checkoutService.updateOrderStatus(token, statusTarget.id, nextStatus);
-      } else {
-        demoOrderService.updateStatus(statusTarget.id, nextStatus);
-      }
-      setOrders((current) =>
-        current.map((order) =>
-          order.id === statusTarget.id ? { ...order, status: nextStatus } : order,
-        ),
+      const updatedPayment = await retryWithRefreshedSession(token, (validToken) =>
+        checkoutService.confirmCodPayment(validToken, paymentId),
       );
-      setStatusTarget(null);
-      setNotice(`Đã cập nhật trạng thái đơn ${statusTarget.orderCode ?? statusTarget.id}.`);
-    } catch (updateError: unknown) {
-      setStatusError(getApiError(updateError));
+      setOrderPayments((current) => current.map((payment) =>
+        payment.id === paymentId
+          ? { ...payment, ...updatedPayment, status: updatedPayment.status ?? 'Paid' }
+          : payment,
+      ));
+      setNotice(`Đã xác nhận thu tiền COD cho đơn ${detailTarget.orderCode ?? detailTarget.id}.`);
+    } catch (requestError: unknown) {
+      setCodError(getApiError(requestError));
     } finally {
-      setIsUpdating(false);
+      setIsConfirmingCod(false);
     }
   };
 
@@ -210,11 +250,6 @@ export function OrderManagementPage() {
           </button>
         </div>
 
-        {isDemo && (
-          <p className="mb-5 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-xs leading-5 text-blue-800">
-            Chế độ demo: đơn hàng và thay đổi trạng thái chỉ được lưu trong trình duyệt.
-          </p>
-        )}
         {error && (
           <div role="alert" className="mb-5 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -276,14 +311,13 @@ export function OrderManagementPage() {
           ) : (
             <>
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[980px] border-collapse text-left">
+                <table className="w-full min-w-[850px] border-collapse text-left">
                   <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
                     <tr>
                       <th scope="col" className="px-5 py-3">Mã đơn hàng</th>
                       <th scope="col" className="px-5 py-3">Tên khách hàng</th>
                       <th scope="col" className="px-5 py-3">Ngày đặt</th>
                       <th scope="col" className="px-5 py-3">Tổng giá trị</th>
-                      <th scope="col" className="px-5 py-3">Thanh toán</th>
                       <th scope="col" className="px-5 py-3">Trạng thái</th>
                       <th scope="col" className="px-5 py-3 text-right">Thao tác</th>
                     </tr>
@@ -306,31 +340,30 @@ export function OrderManagementPage() {
                         </td>
                         <td className="px-5 py-4 text-sm font-bold text-red-600">{formatCurrency(order.grandTotal)}</td>
                         <td className="px-5 py-4">
-                          <span className="inline-flex items-center gap-1.5 text-sm text-slate-600">
-                            <CreditCard className="h-4 w-4 text-slate-400" />
-                            {paymentLabel(order)}
-                          </span>
-                        </td>
-                        <td className="px-5 py-4">
-                          <span className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${statusStyles[order.status?.toUpperCase() ?? ''] ?? 'bg-slate-100 text-slate-700'}`}>
+                          <span className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${getOrderStatusStyle(order.status)}`}>
                             {statusLabel(order.status)}
                           </span>
                         </td>
                         <td className="px-5 py-4">
                           <div className="flex justify-end gap-2">
-                            {order.status?.toUpperCase() === 'SHIPPED' && (
-                              <button type="button" onClick={() => window.open('/tracking', '_blank', 'noopener,noreferrer')} aria-label={`Xem vận đơn giao hàng nhanh cho đơn ${order.orderCode ?? order.id}`} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-emerald-200 px-3 text-xs font-bold text-emerald-700 hover:bg-emerald-50">
-                                <Truck className="h-4 w-4" />
-                                Giao hàng nhanh
-                              </button>
-                            )}
-                            <button type="button" onClick={() => setDetailTarget(order)} aria-label={`Xem chi tiết ${order.orderCode ?? order.id}`} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700">
+                            <button type="button" onClick={() => openOrderDetail(order)} aria-label={`Xem chi tiết ${order.orderCode ?? order.id}`} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700">
                               <Eye className="h-4 w-4" />
                               Chi tiết
                             </button>
-                            <button type="button" onClick={() => openStatusForm(order)} aria-label={`Cập nhật trạng thái ${order.orderCode ?? order.id}`} className="inline-flex h-9 items-center rounded-lg border border-blue-200 px-3 text-xs font-bold text-blue-700 hover:bg-blue-50">
-                              Cập nhật
-                            </button>
+                            {normalizeOrderStatus(order.status) !== 'DELIVERED' && getAllowedTransitions(order.status).length > 0 && (
+                              <button type="button" onClick={() => openStatusForm(order)} aria-label={`Cập nhật trạng thái ${order.orderCode ?? order.id}`} className="inline-flex h-9 items-center rounded-lg border border-blue-200 px-3 text-xs font-bold text-blue-700 hover:bg-blue-50">
+                                Cập nhật
+                              </button>
+                            )}
+                            {canManage && canCancelOrder(order.status) && (
+                              <button type="button" onClick={() => {
+                                setCancelTarget(order);
+                                setCancelReason('');
+                                setCancelError(null);
+                              }} aria-label={`Hủy đơn ${order.orderCode ?? order.id}`} className="inline-flex h-9 items-center rounded-lg border border-red-200 px-3 text-xs font-bold text-red-700 hover:bg-red-50">
+                                Hủy đơn
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -356,104 +389,213 @@ export function OrderManagementPage() {
 
       {detailTarget && (
         <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 p-4" onMouseDown={(event) => {
-          if (event.target === event.currentTarget) setDetailTarget(null);
+          if (event.target === event.currentTarget) closeOrderDetail();
         }}>
-          <section role="dialog" aria-modal="true" aria-labelledby="order-detail-title" className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
-            <div className="sticky top-0 z-10 flex items-start justify-between border-b border-slate-100 bg-white px-5 py-4">
-              <div>
+          <section role="dialog" aria-modal="true" aria-labelledby="order-detail-title" className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+            <header className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-200 bg-white px-5 py-4 sm:px-7">
+              <div className="min-w-0">
                 <p className="text-xs font-semibold uppercase tracking-[0.14em] text-blue-600">Chi tiết đơn hàng</p>
-                <h2 id="order-detail-title" className="mt-1 text-lg font-bold">#{detailTarget.orderCode ?? detailTarget.id}</h2>
+                <div className="mt-1 flex flex-wrap items-center gap-2">
+                  <h2 id="order-detail-title" className="break-all text-lg font-bold text-slate-900 sm:text-xl">
+                    Đơn hàng #{detailTarget.orderCode ?? detailTarget.id}
+                  </h2>
+                  <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${getOrderStatusStyle(detailTarget.status)}`}>
+                    {statusLabel(detailTarget.status)}
+                  </span>
+                </div>
+                <p className="mt-1 break-all text-xs text-slate-500">
+                  ID đơn: {detailTarget.id} <span aria-hidden="true">·</span> Đặt lúc {formatDate(detailTarget.createdAt)}
+                </p>
               </div>
-              <button type="button" onClick={() => setDetailTarget(null)} aria-label="Đóng" className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100">
-                <X className="h-5 w-5" />
+              <button
+                type="button"
+                onClick={closeOrderDetail}
+                aria-label="Đóng chi tiết đơn hàng"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
               </button>
-            </div>
-            <div className="space-y-5 p-5">
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="rounded-xl bg-slate-50 p-4">
-                  <p className="text-xs text-slate-500">Khách hàng</p>
-                  <p className="mt-1 font-bold">{customerName(detailTarget)}</p>
-                  {typeof detailTarget.shippingAddress === 'object' && (
-                    <p className="mt-1 text-sm text-slate-600">{detailTarget.shippingAddress.phone}</p>
-                  )}
-                </div>
-                <div className="rounded-xl bg-slate-50 p-4">
-                  <p className="text-xs text-slate-500">Ngày đặt hàng</p>
-                  <p className="mt-1 font-bold">{formatDate(detailTarget.createdAt)}</p>
-                </div>
-                <div className="rounded-xl bg-slate-50 p-4">
-                  <p className="text-xs text-slate-500">Phương thức thanh toán</p>
-                  <p className="mt-1 font-bold">{paymentLabel(detailTarget)}</p>
-                </div>
-                <div className="rounded-xl bg-slate-50 p-4">
-                  <p className="text-xs text-slate-500">Trạng thái</p>
-                  <p className="mt-1 font-bold">{statusLabel(detailTarget.status)}</p>
-                </div>
-              </div>
-              <div className="rounded-xl border border-slate-200 p-4">
-                <p className="text-xs font-semibold text-slate-500">Địa chỉ nhận hàng</p>
-                <p className="mt-1 text-sm leading-6">{addressText(detailTarget.shippingAddress)}</p>
-              </div>
-              <div>
-                <h3 className="mb-2 font-bold">Sản phẩm</h3>
-                <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
-                  {(detailTarget.items ?? []).map((item, index) => (
-                    <div key={item.id ?? item.sku ?? index} className="flex items-center justify-between gap-4 p-3">
-                      <div>
-                        <p className="text-sm font-semibold">{item.productName ?? item.name ?? 'Sản phẩm'}</p>
-                        <p className="mt-1 text-xs text-slate-500">SKU: {item.sku ?? '—'} · SL: {item.quantity ?? 1}</p>
+            </header>
+            {isLoadingDetail ? (
+              <div aria-busy="true" role="status" className="space-y-5 overflow-y-auto p-5 sm:p-7">
+                <span className="sr-only">Đang tải thông tin chi tiết đơn hàng...</span>
+                <div className="grid gap-5 lg:grid-cols-[minmax(0,1.55fr)_minmax(280px,0.85fr)]">
+                  <div className="space-y-4">
+                    <div className="h-5 w-36 animate-pulse rounded bg-slate-100" />
+                    {[0, 1].map((item) => (
+                      <div key={item} className="flex gap-4 rounded-2xl border border-slate-100 p-4">
+                        <div className="h-16 w-16 animate-pulse rounded-xl bg-slate-100" />
+                        <div className="flex-1 space-y-3 py-1">
+                          <div className="h-4 w-2/3 animate-pulse rounded bg-slate-100" />
+                          <div className="h-3 w-1/3 animate-pulse rounded bg-slate-100" />
+                        </div>
                       </div>
-                      <strong className="shrink-0 text-sm text-red-600">{formatCurrency(item.lineTotal ?? item.unitPrice)}</strong>
-                    </div>
-                  ))}
-                  {(detailTarget.items ?? []).length === 0 && <p className="p-4 text-sm text-slate-500">Chưa có sản phẩm.</p>}
+                    ))}
+                  </div>
+                  <div className="space-y-4">
+                    <div className="h-40 animate-pulse rounded-2xl bg-slate-100" />
+                    <div className="h-32 animate-pulse rounded-2xl bg-slate-100" />
+                  </div>
                 </div>
               </div>
-              <div className="flex items-center justify-between border-t border-slate-100 pt-4">
-                <span className="text-sm text-slate-600">Tổng giá trị đơn hàng</span>
-                <strong className="text-xl text-red-600">{formatCurrency(detailTarget.grandTotal)}</strong>
+            ) : detailError ? (
+              <div role="alert" className="m-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 sm:m-7">
+                <p className="font-semibold">Không tải được chi tiết đơn hàng</p>
+                <p className="mt-1">{detailError}</p>
               </div>
-            </div>
+            ) : (
+              <div className="min-h-0 overflow-y-auto p-4 sm:p-7">
+                <div className="grid gap-5 lg:grid-cols-[minmax(0,1.55fr)_minmax(280px,0.85fr)]">
+                  <div className="space-y-6">
+                    <OrderItemsPanel detailTarget={detailTarget} />
+
+                    <OrderHistoryPanel detailTarget={detailTarget} />
+                  </div>
+
+                  <aside className="space-y-4">
+                    <OrderTotalsPanel detailTarget={detailTarget} canManage={canManage} />
+
+                    {canManage && <OrderPaymentsPanel orderPayments={orderPayments} isLoadingOrderPayments={isLoadingOrderPayments} orderPaymentsError={orderPaymentsError} openPaymentLog={openPaymentLog} />}
+
+                    {showShipmentPanel && (
+                      <OrderShipmentsPanel orderShipments={orderShipments} isLoadingOrderShipments={isLoadingOrderShipments} orderShipmentsError={orderShipmentsError} />
+                    )}
+
+                    {showAdminActions && <section aria-labelledby="order-admin-actions-title" className="rounded-2xl border border-blue-100 bg-blue-50/50 p-4 sm:p-5">
+                      <h3 id="order-admin-actions-title" className="text-sm font-bold text-slate-900">Thao tác đơn hàng</h3>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        {detailTransitions.map((transition) => (
+                          <button
+                            key={transition.value}
+                            type="button"
+                            onClick={() => openStatusForm(detailTarget)}
+                            className="inline-flex min-h-10 items-center rounded-lg bg-blue-600 px-3.5 text-xs font-bold text-white hover:bg-blue-700"
+                          >
+                            {transition.value === 'Completed' ? 'Hoàn tất đơn hàng' : transition.label}
+                          </button>
+                        ))}
+                        {canManage && canCancelOrder(detailTarget.status) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCancelTarget(detailTarget);
+                              setCancelReason('');
+                              setCancelError(null);
+                            }}
+                            className="inline-flex min-h-10 items-center rounded-lg border border-red-200 px-3.5 text-xs font-bold text-red-700 hover:bg-red-50"
+                          >
+                            Hủy đơn
+                          </button>
+                        )}
+                        {canCreateShipment && (
+                          <Link
+                            to={`/admin/shipments?orderId=${encodeURIComponent(detailTarget.id)}`}
+                            className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-emerald-600 px-3.5 text-xs font-bold text-white hover:bg-emerald-700"
+                          >
+                            <Truck className="h-4 w-4" aria-hidden="true" />
+                            Tạo vận đơn
+                          </Link>
+                        )}
+                        {showCodConfirmation && (
+                          <button
+                            type="button"
+                            disabled={isConfirmingCod}
+                            onClick={() => void confirmCodCollected()}
+                            className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-emerald-600 px-3.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                          >
+                            {isConfirmingCod ? 'Đang xác nhận...' : 'Xác nhận đã thu tiền COD'}
+                          </button>
+                        )}
+                        {detailStatusKey === 'DELIVERED' && isLoadingOrderPayments && (
+                          <p role="status" className="w-full text-xs text-slate-500">Đang kiểm tra giao dịch thanh toán...</p>
+                        )}
+                        {isPreparationStage && isLoadingOrderShipments && (
+                          <p role="status" className="w-full text-xs text-slate-500">Đang kiểm tra vận đơn hiện có...</p>
+                        )}
+                        {detailStatusKey === 'DELIVERED' && !isLoadingOrderPayments && !orderPaymentsError && !pendingCodPayment && !hasPaidPayment && (
+                          <p className="w-full text-xs text-amber-800">Chưa thể hoàn tất đơn: chưa có giao dịch thanh toán ở trạng thái đã thanh toán.</p>
+                        )}
+                      </div>
+                      {codError && <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">{codError}</p>}
+                    </section>}
+
+                    <section aria-labelledby="order-customer-title" className="rounded-2xl border border-slate-200 p-4 sm:p-5">
+                      <h3 id="order-customer-title" className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                        <UserRound className="h-4 w-4 text-slate-400" aria-hidden="true" /> Khách hàng
+                      </h3>
+                      <p className="mt-3 font-semibold text-slate-800">{customerName(detailTarget)}</p>
+                      {typeof detailTarget.shippingAddress === 'object' && (
+                        <p className="mt-1 text-sm text-slate-600">{detailTarget.shippingAddress.phone || 'Chưa có số điện thoại'}</p>
+                      )}
+                      <p className="mt-2 break-all text-xs text-slate-500">Mã khách hàng: {detailTarget.customerId ?? '—'}</p>
+                    </section>
+
+                    <section aria-labelledby="order-address-title" className="rounded-2xl border border-slate-200 p-4 sm:p-5">
+                      <h3 id="order-address-title" className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                        <MapPin className="h-4 w-4 text-slate-400" aria-hidden="true" /> Địa chỉ nhận hàng
+                      </h3>
+                      <p className="mt-3 text-sm leading-6 text-slate-700">{addressText(detailTarget.shippingAddress)}</p>
+                      {typeof detailTarget.shippingAddress === 'object' && (
+                        <p className="mt-2 text-xs leading-5 text-slate-500">
+                          Mã tỉnh / quận / phường: {detailTarget.shippingAddress.provinceCode || '—'} / {detailTarget.shippingAddress.districtCode || '—'} / {detailTarget.shippingAddress.wardCode || '—'}
+                        </p>
+                      )}
+                    </section>
+
+                    <section aria-labelledby="order-dates-title" className="rounded-2xl border border-slate-200 p-4 sm:p-5">
+                      <h3 id="order-dates-title" className="mb-3 text-sm font-bold text-slate-900">Mốc thời gian</h3>
+                      <dl className="grid grid-cols-2 gap-x-3 gap-y-4 text-xs">
+                        <div><dt className="text-slate-500">Hạn thanh toán</dt><dd className="mt-1 font-medium text-slate-800">{formatDate(detailTarget.paymentExpiresAt)}</dd></div>
+                        <div><dt className="text-slate-500">Đã xác nhận</dt><dd className="mt-1 font-medium text-slate-800">{formatDate(detailTarget.confirmedAt)}</dd></div>
+                        <div><dt className="text-slate-500">Hoàn thành</dt><dd className="mt-1 font-medium text-slate-800">{formatDate(detailTarget.completedAt)}</dd></div>
+                        <div><dt className="text-slate-500">Đã hủy</dt><dd className="mt-1 font-medium text-slate-800">{formatDate(detailTarget.cancelledAt)}</dd></div>
+                        <div className="col-span-2 border-t border-slate-100 pt-3"><dt className="text-slate-500">Cập nhật lần cuối</dt><dd className="mt-1 font-medium text-slate-800">{formatDate(detailTarget.updatedAt)}</dd></div>
+                      </dl>
+                    </section>
+
+                    {detailTarget.note && (
+                      <section aria-labelledby="order-note-title" className="rounded-2xl border border-slate-200 p-4 sm:p-5">
+                        <h3 id="order-note-title" className="text-sm font-bold text-slate-900">Ghi chú đơn hàng</h3>
+                        <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-600">{detailTarget.note}</p>
+                      </section>
+                    )}
+                    {detailTarget.cancelReason && (
+                      <section aria-labelledby="order-cancel-reason-title" className="rounded-2xl border border-red-200 bg-red-50 p-4 sm:p-5">
+                        <h3 id="order-cancel-reason-title" className="text-sm font-bold text-red-800">Lý do hủy</h3>
+                        <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-red-700">{detailTarget.cancelReason}</p>
+                      </section>
+                    )}
+                  </aside>
+                </div>
+              </div>
+            )}
           </section>
         </div>
       )}
 
-      {statusTarget && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 p-4" onMouseDown={(event) => {
-          if (event.target === event.currentTarget && !isUpdating) setStatusTarget(null);
-        }}>
-          <section role="dialog" aria-modal="true" aria-labelledby="update-status-title" className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h2 id="update-status-title" className="text-lg font-bold">Cập nhật trạng thái</h2>
-                <p className="mt-1 text-sm text-slate-500">Đơn #{statusTarget.orderCode ?? statusTarget.id}</p>
-              </div>
-              <button type="button" onClick={() => setStatusTarget(null)} disabled={isUpdating} aria-label="Đóng" className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-50">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <form onSubmit={updateStatus} className="mt-4">
-              <label className="block text-sm font-semibold">
-                Trạng thái mới
-                <select value={nextStatus} onChange={(event) => setNextStatus(event.target.value)} className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 font-normal outline-none focus:border-blue-500">
-                  {statusOptions.filter((option) => option.value).map((option) => (
-                    <option key={option.value} value={option.value}>{option.label}</option>
-                  ))}
-                </select>
-              </label>
-              {statusError && <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{statusError}</p>}
-              <div className="mt-5 flex justify-end gap-2">
-                <button type="button" onClick={() => setStatusTarget(null)} disabled={isUpdating} className="h-10 rounded-xl border border-slate-200 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
-                  Hủy
-                </button>
-                <button type="submit" disabled={isUpdating} className="inline-flex h-10 items-center justify-center rounded-xl bg-blue-600 px-4 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-60">
-                  {isUpdating ? 'Đang cập nhật...' : 'Cập nhật'}
-                </button>
-              </div>
-            </form>
-          </section>
-        </div>
-      )}
+      {paymentLogTarget && <OrderPaymentLogDialog paymentLogTarget={paymentLogTarget}
+        paymentLogError={paymentLogError} isLoadingPaymentLog={isLoadingPaymentLog} closePaymentLog={closePaymentLog} />}
+
+      {cancelTarget && <OrderCancelDialog
+        cancelTarget={cancelTarget}
+        isCancelling={isCancelling}
+        cancelReason={cancelReason}
+        cancelError={cancelError}
+        setCancelTarget={setCancelTarget}
+        setCancelReason={setCancelReason}
+        cancelOrder={cancelOrder} />}
+
+      {statusTarget && <OrderStatusDialog
+        statusTarget={statusTarget}
+        isUpdating={isUpdating}
+        nextStatus={nextStatus}
+        statusNote={statusNote}
+        statusError={statusError}
+        setStatusTarget={setStatusTarget}
+        setNextStatus={setNextStatus}
+        setStatusNote={setStatusNote}
+        getAllowedTransitions={getAllowedTransitions}
+        updateStatus={updateStatus} />}
     </main>
   );
 }

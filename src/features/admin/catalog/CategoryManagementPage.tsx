@@ -1,103 +1,25 @@
+import { CategoryFormDialog } from './categories/components/CategoryFormDialog';
+import { CategoryPauseDialog } from './categories/components/CategoryPauseDialog';
+import {
+  getApiError,
+  getDescendantIds,
+  buildCategoryRows,
+  flattenCategoryResponse,
+  emptyCategory,
+  type CategoryFormData,
+} from './categories/categoryHelpers';
+import { retryWithRefreshedSession } from '../../../shared/auth/authenticatedRequest';
+import { getCurrentAccessToken } from '../../../shared/auth/authSession';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import axios from 'axios';
+import { AlertCircle, FolderTree, Pencil, Plus, Search, PauseCircle } from 'lucide-react';
 import {
-  AlertCircle,
-  ChevronDown,
-  FolderTree,
-  Pencil,
-  Plus,
-  Search,
-  Trash2,
-  X,
-} from 'lucide-react';
-import {
-  catalogService,
+  createAdminCatalogService,
   type CategoryMutation,
   type CategoryResponse,
-} from '../../../services/catalogService';
-import { demoCategoryService } from '../../../services/demoCategoryService';
-import { shouldUseDemoServices } from '../../../shared/api/serviceMode';
-
-interface CategoryRow {
-  category: CategoryResponse;
-  depth: number;
-  childCount: number;
-}
-
-const emptyCategory: CategoryMutation = {
-  name: '',
-  description: '',
-  parentId: null,
-};
-
-const flattenCategoryResponse = (categories: CategoryResponse[]) => {
-  const flattened = new Map<string, CategoryResponse>();
-  const visit = (items: CategoryResponse[], parentId?: string | null) => {
-    items.forEach((item) => {
-      const { children, ...category } = item;
-      flattened.set(item.id, {
-        ...category,
-        parentId: item.parentId ?? parentId ?? null,
-      });
-      if (children?.length) visit(children, item.id);
-    });
-  };
-  visit(categories);
-  return [...flattened.values()];
-};
-
-const buildCategoryRows = (categories: CategoryResponse[]): CategoryRow[] => {
-  const byId = new Map(categories.map((category) => [category.id, category]));
-  const childrenByParent = new Map<string, CategoryResponse[]>();
-  categories.forEach((category) => {
-    if (!category.parentId || !byId.has(category.parentId)) return;
-    const children = childrenByParent.get(category.parentId) ?? [];
-    children.push(category);
-    childrenByParent.set(category.parentId, children);
-  });
-
-  const rows: CategoryRow[] = [];
-  const visited = new Set<string>();
-  const visit = (category: CategoryResponse, depth: number) => {
-    if (visited.has(category.id)) return;
-    visited.add(category.id);
-    const children = childrenByParent.get(category.id) ?? [];
-    rows.push({ category, depth, childCount: children.length });
-    children.forEach((child) => visit(child, depth + 1));
-  };
-
-  categories
-    .filter((category) => !category.parentId || !byId.has(category.parentId))
-    .forEach((category) => visit(category, 0));
-  categories.forEach((category) => visit(category, 0));
-  return rows;
-};
-
-const getDescendantIds = (categories: CategoryResponse[], categoryId: string): Set<string> => {
-  const descendants = new Set<string>();
-  const pending = [categoryId];
-  while (pending.length > 0) {
-    const parentId = pending.pop();
-    categories.forEach((category) => {
-      if (category.parentId === parentId && !descendants.has(category.id)) {
-        descendants.add(category.id);
-        pending.push(category.id);
-      }
-    });
-  }
-  return descendants;
-};
-
-const getApiError = (error: unknown) => {
-  if (axios.isAxiosError<{ detail?: string; message?: string }>(error)) {
-    return error.response?.data?.detail || error.response?.data?.message || 'Yêu cầu chưa hoàn tất. Vui lòng thử lại.';
-  }
-  return error instanceof Error ? error.message : 'Không thể kết nối đến máy chủ.';
-};
+} from '../../../shared/api/endpoints/catalogApi';
 
 export function CategoryManagementPage() {
-  const token = localStorage.getItem('accessToken') || sessionStorage.getItem('accessToken') || '';
-  const isDemo = shouldUseDemoServices(token);
+  const token = getCurrentAccessToken() || '';
   const [categories, setCategories] = useState<CategoryResponse[]>([]);
   const [loadedKey, setLoadedKey] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -105,22 +27,19 @@ export function CategoryManagementPage() {
   const [search, setSearch] = useState('');
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
-  const [formData, setFormData] = useState<CategoryMutation>(emptyCategory);
+  const [formData, setFormData] = useState<CategoryFormData>(emptyCategory);
+  const [originalSortOrder, setOriginalSortOrder] = useState(0);
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<CategoryResponse | null>(null);
-  const [isDeleting, setIsDeleting] = useState(false);
+  const [pauseTarget, setPauseTarget] = useState<CategoryResponse | null>(null);
+  const [isPausing, setIsPausing] = useState(false);
 
-  const loadKey = isDemo ? 'demo' : 'account';
+  const loadKey = 'account';
   const isLoading = loadedKey !== loadKey;
 
   useEffect(() => {
     let active = true;
-    const request = isDemo
-      ? Promise.resolve().then(() => demoCategoryService.getAll())
-      : catalogService.getCategories(token);
-
-    request
+    retryWithRefreshedSession(token, (validToken) => createAdminCatalogService(validToken).getCategoryTree())
       .then((data) => {
         if (!active) return;
         setCategories(flattenCategoryResponse(data));
@@ -136,7 +55,7 @@ export function CategoryManagementPage() {
     return () => {
       active = false;
     };
-  }, [token, isDemo, loadKey]);
+  }, [token, loadKey]);
 
   const rows = useMemo(() => buildCategoryRows(categories), [categories]);
   const parentNameById = useMemo(
@@ -147,7 +66,6 @@ export function CategoryManagementPage() {
   const visibleRows = rows.filter(({ category }) =>
     !normalizedSearch ||
     category.name.toLocaleLowerCase().includes(normalizedSearch) ||
-    category.description?.toLocaleLowerCase().includes(normalizedSearch) ||
     parentNameById.get(category.parentId ?? '')?.toLocaleLowerCase().includes(normalizedSearch),
   );
   const rootCount = categories.filter((category) => !category.parentId || !parentNameById.has(category.parentId)).length;
@@ -157,44 +75,48 @@ export function CategoryManagementPage() {
   const parentOptions = rows.filter(({ category }) => !excludedParentIds.has(category.id));
 
   const refreshCategories = async () => {
-    const data = isDemo ? demoCategoryService.getAll() : await catalogService.getCategories(token);
+    const data = await retryWithRefreshedSession(token, (validToken) => createAdminCatalogService(validToken).getCategoryTree());
     setCategories(flattenCategoryResponse(data));
   };
 
   const openCreateForm = () => {
     setEditingCategoryId(null);
     setFormData(emptyCategory);
+    setOriginalSortOrder(0);
     setFormError(null);
     setIsFormOpen(true);
   };
 
   const openEditForm = (category: CategoryResponse) => {
     setEditingCategoryId(category.id);
+    setOriginalSortOrder(category.sortOrder ?? 0);
     setFormData({
       name: category.name,
-      description: category.description ?? '',
       parentId: category.parentId ?? null,
+      status: category.status?.toUpperCase() === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE',
     });
     setFormError(null);
     setIsFormOpen(true);
   };
 
-  const updateFormField = (field: keyof CategoryMutation, value: string) => {
+  const updateFormField = <K extends keyof CategoryFormData>(field: K, value: CategoryFormData[K]) => {
     setFormData((current) => ({ ...current, [field]: value }));
   };
 
   const submitCategory = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (isSaving) return;
     const name = formData.name.trim();
-    if (!name || name.length > 100) {
-      setFormError('Tên danh mục phải có từ 1 đến 100 ký tự.');
+    if (!name || name.length > 150) {
+      setFormError('Tên danh mục phải có từ 1 đến 150 ký tự.');
       return;
     }
 
     const payload: CategoryMutation = {
       name,
-      description: formData.description?.trim() || undefined,
       parentId: formData.parentId || null,
+      sortOrder: editingCategoryId ? originalSortOrder : 0,
+      status: formData.status,
     };
     if (editingCategoryId && excludedParentIds.has(payload.parentId ?? '')) {
       setFormError('Không thể chọn chính danh mục này hoặc danh mục con làm danh mục cha.');
@@ -206,21 +128,16 @@ export function CategoryManagementPage() {
     setError(null);
     setNotice(null);
     try {
-      if (!isDemo) {
-        if (editingCategoryId) {
-          await catalogService.updateCategory(token, editingCategoryId, payload);
-        } else {
-          await catalogService.createCategory(token, payload);
-        }
-      } else if (editingCategoryId) {
-        demoCategoryService.update(editingCategoryId, payload);
+      if (editingCategoryId) {
+        await retryWithRefreshedSession(token, (validToken) => createAdminCatalogService(validToken).updateCategory(validToken, editingCategoryId, payload));
       } else {
-        demoCategoryService.create(payload);
+        await retryWithRefreshedSession(token, (validToken) => createAdminCatalogService(validToken).createCategory(validToken, { name: payload.name, parentId: payload.parentId, sortOrder: payload.sortOrder }));
       }
 
       setIsFormOpen(false);
       setNotice(editingCategoryId ? 'Đã cập nhật danh mục.' : 'Đã thêm danh mục.');
       try {
+        setSearch('');
         await refreshCategories();
       } catch (refreshError: unknown) {
         setError(`Đã lưu danh mục nhưng không thể tải lại danh sách. ${getApiError(refreshError)}`);
@@ -232,29 +149,25 @@ export function CategoryManagementPage() {
     }
   };
 
-  const deleteCategory = async () => {
-    if (!deleteTarget) return;
-    setIsDeleting(true);
+  const pauseCategory = async () => {
+    if (!pauseTarget || isPausing) return;
+    setIsPausing(true);
     setError(null);
     setNotice(null);
     try {
-      if (!isDemo) {
-        await catalogService.deleteCategory(token, deleteTarget.id);
-      } else {
-        demoCategoryService.delete(deleteTarget.id);
-      }
-      setDeleteTarget(null);
-      setNotice('Đã xóa danh mục.');
+      await retryWithRefreshedSession(token, (validToken) => createAdminCatalogService(validToken).deleteCategory(validToken, pauseTarget.id));
+      setPauseTarget(null);
+      setNotice('Đã tạm dừng hoạt động danh mục.');
       try {
         await refreshCategories();
       } catch (refreshError: unknown) {
-        setError(`Đã xóa danh mục nhưng không thể tải lại danh sách. ${getApiError(refreshError)}`);
+        setError(`Đã tạm dừng danh mục nhưng không thể tải lại danh sách. ${getApiError(refreshError)}`);
       }
-    } catch (deleteError: unknown) {
-      setError(getApiError(deleteError));
-      setDeleteTarget(null);
+    } catch (pauseError: unknown) {
+      setError(getApiError(pauseError));
+      setPauseTarget(null);
     } finally {
-      setIsDeleting(false);
+      setIsPausing(false);
     }
   };
 
@@ -273,11 +186,6 @@ export function CategoryManagementPage() {
           </button>
         </div>
 
-        {isDemo && (
-          <p className="mb-5 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-xs leading-5 text-blue-800">
-            Chế độ demo: danh mục và thay đổi chỉ được lưu trên trình duyệt này, không gửi lên máy chủ.
-          </p>
-        )}
         {error && (
           <div role="alert" className="mb-5 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -330,12 +238,12 @@ export function CategoryManagementPage() {
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[760px] border-collapse text-left">
+              <table className="w-full min-w-[640px] border-collapse text-left">
                 <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
                   <tr>
                     <th scope="col" className="px-5 py-3">Tên danh mục</th>
-                    <th scope="col" className="px-5 py-3">Mô tả</th>
                     <th scope="col" className="px-5 py-3">Danh mục cha</th>
+                    <th scope="col" className="px-5 py-3">Trạng thái</th>
                     <th scope="col" className="px-5 py-3 text-right">Thao tác</th>
                   </tr>
                 </thead>
@@ -350,15 +258,19 @@ export function CategoryManagementPage() {
                           {childCount > 0 && <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-500">{childCount} con</span>}
                         </div>
                       </td>
-                      <td className="max-w-sm px-5 py-4 text-sm text-slate-500">{category.description || '—'}</td>
                       <td className="px-5 py-4 text-sm text-slate-600">{category.parentId ? parentNameById.get(category.parentId) || 'Không rõ' : 'Danh mục gốc'}</td>
+                      <td className="px-5 py-4 text-sm">
+                        <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${category.isVisible ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
+                          {category.status === 'INACTIVE' ? 'Tạm dừng hoạt động' : category.isVisible ? 'Đang hoạt động' : 'Đang hoạt động · Ẩn do danh mục cha'}
+                        </span>
+                      </td>
                       <td className="px-5 py-4">
                         <div className="flex justify-end gap-2">
                           <button type="button" onClick={() => openEditForm(category)} aria-label={`Sửa ${category.name}`} className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700">
                             <Pencil className="h-4 w-4" />
                           </button>
-                          <button type="button" onClick={() => setDeleteTarget(category)} aria-label={`Xóa ${category.name}`} className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-red-600">
-                            <Trash2 className="h-4 w-4" />
+                          <button type="button" onClick={() => setPauseTarget(category)} disabled={category.status === 'INACTIVE'} aria-label={`Tạm dừng hoạt động ${category.name}`} title={category.status === 'INACTIVE' ? 'Danh mục đang tạm dừng; mở sửa để bật hoạt động lại' : 'Tạm dừng hoạt động'} className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40">
+                            <PauseCircle className="h-4 w-4" />
                           </button>
                         </div>
                       </td>
@@ -372,104 +284,26 @@ export function CategoryManagementPage() {
       </div>
 
       {isFormOpen && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 p-4" onMouseDown={(event) => {
-          if (event.target === event.currentTarget && !isSaving) setIsFormOpen(false);
-        }}>
-          <section role="dialog" aria-modal="true" aria-labelledby="category-form-title" className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl sm:p-6">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h2 id="category-form-title" className="text-lg font-bold">{editingCategoryId ? 'Cập nhật danh mục' : 'Thêm danh mục'}</h2>
-                <p className="mt-1 text-sm text-slate-500">Thiết lập tên, mô tả và cấp danh mục.</p>
-              </div>
-              <button type="button" onClick={() => setIsFormOpen(false)} disabled={isSaving} aria-label="Đóng" className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-50">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <form onSubmit={submitCategory} className="mt-5 space-y-4">
-              <label className="block text-sm font-semibold">Tên danh mục <span className="text-red-500">*</span>
-                <input
-                  required
-                  minLength={1}
-                  maxLength={100}
-                  value={formData.name}
-                  onChange={(event) => updateFormField('name', event.target.value)}
-                  placeholder="Ví dụ: Điện thoại"
-                  className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 px-3 font-normal outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                />
-              </label>
-              <label className="block text-sm font-semibold">Mô tả
-                <textarea
-                  rows={3}
-                  value={formData.description ?? ''}
-                  onChange={(event) => updateFormField('description', event.target.value)}
-                  placeholder="Mô tả ngắn về danh mục..."
-                  className="mt-1.5 w-full resize-y rounded-xl border border-slate-200 px-3 py-2.5 font-normal outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                />
-              </label>
-              <label className="block text-sm font-semibold">Danh mục cha
-                <span className="relative mt-1.5 block">
-                  <select
-                    value={formData.parentId ?? ''}
-                    onChange={(event) => updateFormField('parentId', event.target.value)}
-                    className="h-11 w-full appearance-none rounded-xl border border-slate-200 bg-white px-3 pr-10 font-normal outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                  >
-                    <option value="">Không có (danh mục gốc)</option>
-                    {parentOptions.map(({ category, depth }) => (
-                      <option key={category.id} value={category.id}>{`${'— '.repeat(depth)}${category.name}`}</option>
-                    ))}
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                </span>
-              </label>
-              {formError && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{formError}</p>}
-              <div className="flex flex-col-reverse gap-2 border-t border-slate-100 pt-4 sm:flex-row sm:justify-end">
-                <button type="button" onClick={() => setIsFormOpen(false)} disabled={isSaving} className="h-10 rounded-xl border border-slate-200 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
-                  Hủy
-                </button>
-                <button type="submit" disabled={isSaving} className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-bold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60">
-                  {isSaving && <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />}
-                  {isSaving ? 'Đang lưu...' : 'Lưu danh mục'}
-                </button>
-              </div>
-            </form>
-          </section>
-        </div>
+        <CategoryFormDialog
+          isSaving={isSaving}
+          setIsFormOpen={setIsFormOpen}
+          editingCategoryId={editingCategoryId}
+          submitCategory={submitCategory}
+          formData={formData}
+          updateFormField={updateFormField}
+          parentOptions={parentOptions}
+          formError={formError}
+        />
       )}
 
-      {deleteTarget && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 p-4" onMouseDown={(event) => {
-          if (event.target === event.currentTarget && !isDeleting) setDeleteTarget(null);
-        }}>
-          <section role="alertdialog" aria-modal="true" aria-labelledby="delete-category-title" className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h2 id="delete-category-title" className="text-lg font-bold">Xóa danh mục này?</h2>
-                <p className="mt-2 text-sm leading-6 text-slate-500">{deleteTarget.name}</p>
-                {categories.some((category) => category.parentId === deleteTarget.id) && (
-                  <p className="mt-2 text-xs leading-5 text-amber-700">Danh mục đang có danh mục con. Hãy xóa hoặc chuyển các danh mục con trước.</p>
-                )}
-              </div>
-              <button type="button" onClick={() => setDeleteTarget(null)} disabled={isDeleting} aria-label="Đóng" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-50">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              <button type="button" onClick={() => setDeleteTarget(null)} disabled={isDeleting} className="h-10 rounded-xl border border-slate-200 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
-                Giữ lại
-              </button>
-              <button
-                type="button"
-                onClick={deleteCategory}
-                disabled={isDeleting || categories.some((category) => category.parentId === deleteTarget.id)}
-                className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-red-600 px-4 text-sm font-bold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {isDeleting ? 'Đang xóa...' : 'Xóa danh mục'}
-                {!isDeleting && <Trash2 className="h-4 w-4" />}
-              </button>
-            </div>
-          </section>
-        </div>
+      {pauseTarget && (
+        <CategoryPauseDialog
+          pauseTarget={pauseTarget}
+          isPausing={isPausing}
+          setPauseTarget={setPauseTarget}
+          categories={categories}
+          pauseCategory={pauseCategory}
+        />
       )}
     </main>
   );

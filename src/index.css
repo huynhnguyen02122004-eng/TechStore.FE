@@ -50,8 +50,28 @@ body {
   animation: banner-slide-enter 500ms ease-out both;
 }
 
+@keyframes category-menu-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-0.25rem);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.category-menu-enter {
+  animation: category-menu-enter 150ms ease-out both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .banner-slide-enter {
+    animation: none;
+  }
+
+  .category-menu-enter {
     animation: none;
   }
 }

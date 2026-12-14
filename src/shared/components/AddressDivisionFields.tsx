@@ -1,7 +1,5 @@
-﻿import { useEffect, useState } from 'react';
-import axios from 'axios';
-import { locationService, type LocationOption } from '../../services/checkoutService';
-import type { NewShippingAddress } from '../../services/checkoutService';
+﻿import { useAddressDivisions } from '../hooks/useAddressDivisions';
+import type { LocationOption, NewShippingAddress } from '../api/dto/checkout.dto';
 
 type Division = LocationOption;
 type AddressDivisions = Pick<NewShippingAddress, 'province' | 'provinceCode' | 'district' | 'districtCode' | 'ward' | 'wardCode'>;
@@ -39,46 +37,7 @@ export function AddressDivisionFields({ address, onChange }: {
   address: AddressDivisions;
   onChange: (divisions: AddressDivisions) => void;
 }) {
-  const [provinces, setProvinces] = useState<LocationOption[]>([]);
-  const [districts, setDistricts] = useState<LocationOption[]>([]);
-  const [wards, setWards] = useState<LocationOption[]>([]);
-  const [loadFailed, setLoadFailed] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    locationService.getProvinces().then((items) => {
-      if (active) setProvinces(items);
-    }).catch(() => { if (active) setLoadFailed(true); });
-    return () => { active = false; };
-  }, []);
-
-  const province = provinces.find((item) => item.code === address.provinceCode);
-  const district = districts.find((item) => item.code === address.districtCode);
-  const ward = wards.find((item) => item.code === address.wardCode);
-
-  useEffect(() => {
-    if (!province?.code) { setDistricts([]); return; }
-    let active = true;
-    setDistricts([]);
-    locationService.getDistricts(province.code).then((items) => {
-      if (active) setDistricts(items);
-    }).catch((error: unknown) => {
-      if (active && (!axios.isAxiosError(error) || error.response?.status !== 401)) setLoadFailed(true);
-    });
-    return () => { active = false; };
-  }, [province?.code]);
-
-  useEffect(() => {
-    if (!district?.code) { setWards([]); return; }
-    let active = true;
-    setWards([]);
-    locationService.getWards(district.code).then((items) => {
-      if (active) setWards(items);
-    }).catch((error: unknown) => {
-      if (active && (!axios.isAxiosError(error) || error.response?.status !== 401)) setLoadFailed(true);
-    });
-    return () => { active = false; };
-  }, [district?.code]);
+  const { provinces, districts, wards, province, district, ward, loadFailed } = useAddressDivisions(address);
 
   return (
     <>
